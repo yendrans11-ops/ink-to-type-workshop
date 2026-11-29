@@ -129,7 +129,9 @@ export function DrawPad({
   const committed = useRef<HTMLCanvasElement | null>(null);
   const frame = useRef(0);
   const ctx = () => {
-    const c = canvasRef.current?.getContext("2d", { desynchronized: true }) as CanvasRenderingContext2D | null | undefined;
+    // Avoid `desynchronized: true` on transparent 2D canvases: Windows Edge/Chromium DWM swap chains
+    // composite transparent regions as solid black inside `container-type: size` / `overflow-hidden`.
+    const c = canvasRef.current?.getContext("2d");
     if (!c) return null;
     const dpr = window.devicePixelRatio || 1;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);

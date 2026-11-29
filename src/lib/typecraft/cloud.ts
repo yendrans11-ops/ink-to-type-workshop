@@ -35,6 +35,29 @@ export async function loadFromCloud(id: string): Promise<ProjectData> {
   return fromCloudData(data.data);
 }
 
+export async function renameCloudFont(id: string, name: string, expectedUserId?: string): Promise<{ name: string; localId: string }> {
+  const trimmed = name.trim().slice(0, 60);
+  if (!trimmed) throw new Error("Enter a font name");
+  const { data: u } = await supabase.auth.getUser();
+  if (!u.user) throw new Error("Sign in to rename saved fonts");
+  if (expectedUserId && u.user.id !== expectedUserId) throw new Error("The account changed. Reload and try again.");
+
+  const { data, error } = await supabase.from("font_projects").select("local_id, data").eq("id", id).single();
+  if (error) throw error;
+
+  const project = fromCloudData(data.data);
+  const updated: ProjectData = { ...project, meta: { ...project.meta, familyName: trimmed } };
+  const { error: updateErr } = await supabase
+    .from("font_projects")
+    .update({
+      name: trimmed,
+      data: toCloudData(updated) as unknown as Json,
+    })
+    .eq("id", id);
+  if (updateErr) throw updateErr;
+  return { name: trimmed, localId: data.local_id };
+}
+
 export async function deleteCloudFont(id: string): Promise<void> {
   const { error } = await supabase.from("font_projects").delete().eq("id", id);
   if (error) throw error;

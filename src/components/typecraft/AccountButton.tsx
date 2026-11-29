@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { Camera, Loader2, LogOut, UserRound, Settings } from "lucide-react";
+import { Camera, FolderOpen, Loader2, LogOut, Settings, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth/auth-context";
 import { initialsOf, saveProfile, uploadAvatar, useProfile } from "@/lib/auth/profile";
 import { AccountSettings } from "./AccountSettings";
+import { MyFontsDialog } from "./MyFontsDialog";
 
 export function AccountButton() {
   const { user, ready } = useAuth();
@@ -22,6 +23,7 @@ export function AccountButton() {
   const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
   const [settings, setSettings] = useState(false);
+  const [myFonts, setMyFonts] = useState(false);
   if (!ready) return <div className="size-10 shrink-0" aria-hidden />;
   if (!user)
     return (
@@ -54,11 +56,13 @@ export function AccountButton() {
             <span className="block truncate text-xs font-normal text-muted-foreground">{user.email}</span>
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
+          <DropdownMenuItem className="min-h-11" onSelect={() => setMyFonts(true)}><FolderOpen /> My fonts</DropdownMenuItem>
           <DropdownMenuItem className="min-h-11" onSelect={() => setEditing(true)}><UserRound /> Edit profile</DropdownMenuItem>
           <DropdownMenuItem className="min-h-11" onSelect={() => setSettings(true)}><Settings /> Account settings</DropdownMenuItem>
           <DropdownMenuItem className="min-h-11" onSelect={() => void signOut()}><LogOut /> Sign out</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <MyFontsDialog open={myFonts} onOpenChange={setMyFonts} />
       <ProfileDialog open={editing} onOpenChange={setEditing} />
       <AccountSettings open={settings} onOpenChange={setSettings} />
     </>

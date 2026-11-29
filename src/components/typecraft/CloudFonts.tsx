@@ -2,13 +2,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Cloud, CloudUpload, FolderOpen, Loader2, Trash2 } from "lucide-react";
+import { Check, Cloud, CloudUpload, FolderOpen, Loader2, Pencil, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useAuth } from "@/lib/auth/auth-context";
-import { deleteCloudFont, listCloudFonts, loadFromCloud, saveToCloud } from "@/lib/typecraft/cloud";
-import { openProjectData } from "@/lib/typecraft/library";
+import { deleteCloudFont, listCloudFonts, loadFromCloud, renameCloudFont, saveToCloud } from "@/lib/typecraft/cloud";
+import { deleteSnapshot, openProjectData, renameSnapshot } from "@/lib/typecraft/library";
 import { projectSnapshot, useProject } from "@/lib/typecraft/store";
 import { createSaveQueue } from "@/lib/typecraft/saveQueue";
 
@@ -71,6 +72,8 @@ function SavedFonts() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState("");
   const currentId = useProject((s) => s.projectId);
   const fonts = useQuery({ queryKey: ["cloud", "fonts", user?.id], queryFn: listCloudFonts, enabled: open && !!user });
 
@@ -83,17 +86,31 @@ function SavedFonts() {
       toast.error(e instanceof Error ? e.message : "Couldn't open that font");
     }
   };
-  const remove = async (id: string) => {
+  const rename = async (id: string, localId: string) => {
+    const trimmed = draftName.trim();
+    if (!trimmed) return;
+    try {
+      await renameCloudFont(id, trimmed, user?.id);
+      try { await renameSnapshot(localId, trimmed); } catch { /* not cached locally */ }
+      setEditingId(null);
+      void queryClient.invalidateQueries({ queryKey: ["cloud", "fonts", user?.id] });
+      toast.success(`Renamed to "${trimmed}"`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Couldn't rename that font");
+    }
+  };
+  const remove = async (id: string, localId: string) => {
     try {
       await deleteCloudFont(id);
-      void queryClient.invalidateQueries({ queryKey: ["cloud", "fonts"] });
+      try { await deleteSnapshot(localId); } catch { /* not cached locally */ }
+      void queryClient.invalidateQueries({ queryKey: ["cloud", "fonts", user?.id] });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Couldn't delete that font");
     }
   };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={(v) => { if (!v) setEditingId(null); setOpen(v); }}>
       <PopoverTrigger asChild>
         <Button variant="outline" className="h-10"><FolderOpen /> Your saved fonts</Button>
       </PopoverTrigger>
@@ -108,11 +125,43 @@ function SavedFonts() {
           <ul className="space-y-1">
             {fonts.data.map((f) => (
               <li key={f.id} className="flex items-center gap-1">
-                <Button variant="ghost" type="button" onClick={() => void openFont(f.id)} className="h-auto min-h-11 min-w-0 flex-1 flex-col items-start rounded-md px-2 py-1 text-left">
-                  <span className="w-full truncate text-sm font-medium">{f.name}{f.localId === currentId && <span className="ml-1.5 text-xs font-normal text-proof">open</span>}</span>
-                  <span className="text-xs text-muted-foreground">{f.glyphCount} characters · {new Date(f.updatedAt).toLocaleDateString()}</span>
-                </Button>
-                <Button size="icon" variant="ghost" className="size-11 shrink-0" onClick={() => void remove(f.id)} aria-label={`Delete ${f.name} from your account`}><Trash2 /></Button>
+                {editingId === f.id ? (
+                  <form
+                    className="flex flex-1 items-center gap-1"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void rename(f.id, f.localId);
+                    }}
+                  >
+                    <Input
+                      value={draftName}
+                      onChange={(e) => setDraftName(e.target.value)}
+                      maxLength={60}
+                      aria-label={`Rename ${f.name}`}
+                      className="h-9 flex-1"
+                      autoFocus
+                    />
+                    <Button size="icon" type="submit" className="size-9 shrink-0" aria-label="Save name"><Check className="size-4" /></Button>
+                    <Button size="icon" type="button" variant="ghost" className="size-9 shrink-0" onClick={() => setEditingId(null)} aria-label="Cancel rename"><X className="size-4" /></Button>
+                  </form>
+                ) : (
+                  <>
+                    <Button variant="ghost" type="button" onClick={() => void openFont(f.id)} className="h-auto min-h-11 min-w-0 flex-1 flex-col items-start rounded-md px-2 py-1 text-left">
+                      <span className="w-full truncate text-sm font-medium">{f.name}{f.localId === currentId && <span className="ml-1.5 text-xs font-normal text-proof">open</span>}</span>
+                      <span className="text-xs text-muted-foreground">{f.glyphCount} characters · {new Date(f.updatedAt).toLocaleDateString()}</span>
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-9 shrink-0"
+                      onClick={() => { setEditingId(f.id); setDraftName(f.name); }}
+                      aria-label={`Rename ${f.name}`}
+                    >
+                      <Pencil className="size-4" />
+                    </Button>
+                    <Button size="icon" variant="ghost" className="size-9 shrink-0" onClick={() => void remove(f.id, f.localId)} aria-label={`Delete ${f.name} from your account`}><Trash2 className="size-4" /></Button>
+                  </>
+                )}
               </li>
             ))}
           </ul>

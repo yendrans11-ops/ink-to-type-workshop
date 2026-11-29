@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
+import { FolderOpen, Save } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -7,6 +8,8 @@ import { CloudBar, useCloudSave } from "@/components/typecraft/CloudFonts";
 import { DownloadOtfButton } from "@/components/typecraft/DownloadOtfButton";
 import { GlyphDrawingCanvas } from "@/components/typecraft/GlyphDrawingCanvas";
 import { GlyphTile, glyphThumbPath } from "@/components/typecraft/GlyphTile";
+import { MyFontsDialog } from "@/components/typecraft/MyFontsDialog";
+import { SaveFontDialog } from "@/components/typecraft/SaveFontDialog";
 import { Loading } from "@/components/typecraft/EmptyProject";
 import { strokesToTile, type Stroke } from "@/lib/typecraft/drawing";
 import { FREE_EXPORT_LABEL, isFreeCp } from "@/lib/typecraft/exportTier";
@@ -54,6 +57,8 @@ function GridPage() {
   const slots = useMemo(() => buildTemplateLayout([...GRID_SETS], "").slots, []);
   const [filter, setFilter] = useState<string>("all");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [myFontsOpen, setMyFontsOpen] = useState(false);
   const [text, setText] = useState("Handwritten fonts, 0123 & more! தமிழ் கையெழுத்து");
   const { full } = useFullExport();
   const cloud = useCloudSave();
@@ -93,7 +98,15 @@ function GridPage() {
               <p className="text-sm text-muted-foreground">Tap an English or Tamil character to draw it. <span className="font-mono text-xs">{drawn} / {slots.length} drawn</span></p>
             </div>
             <div className="flex flex-col items-end gap-1">
-              <DownloadOtfButton />
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button variant="outline" className="h-11" onClick={() => setMyFontsOpen(true)}>
+                  <FolderOpen /> My fonts
+                </Button>
+                <Button variant="outline" className="h-11" onClick={() => setSaveOpen(true)}>
+                  <Save /> Save font
+                </Button>
+                <DownloadOtfButton />
+              </div>
               {!full && <span className="text-xs text-muted-foreground">Free: {FREE_EXPORT_LABEL}</span>}
             </div>
           </div>
@@ -151,6 +164,9 @@ function GridPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      <SaveFontDialog open={saveOpen} onOpenChange={setSaveOpen} />
+      <MyFontsDialog open={myFontsOpen} onOpenChange={setMyFontsOpen} />
     </div>
   );
 }
