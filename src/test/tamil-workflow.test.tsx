@@ -70,6 +70,27 @@ describe("Pure Hand-Drawn Tamil workflow & iPad DrawPad", () => {
     expect(ghostText!.style.opacity).toBe("0.2");
   });
 
+  it("keeps the DrawPad canvas unobstructed with no floating eraser button inside the frame", () => {
+    const onToggleTool = vi.fn();
+    render(
+      <DrawPad
+        strokes={[]}
+        onStroke={() => {}}
+        tool="pen"
+        brush={70}
+        smooth={0.35}
+        pencilOnly={false}
+        onPencil={() => {}}
+        metrics={DEFAULT_METRICS}
+        ghost={null}
+        onToggleTool={onToggleTool}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: /Toggle tool/i })).toBeNull();
+    expect(screen.queryByText(/Pencil Double-Tap/i)).toBeNull();
+  });
+
   it("cycles Tamil slots saving Stroke[] cleanly without loss and compiles live Tamil GSUB font", async () => {
     const layout = buildTemplateLayout(["tamil-consonants", "tamil-signs", "tamil-syllables"], "");
     const kaSlot = layout.slots.find((s) => s.cp === 0x0b95)!;

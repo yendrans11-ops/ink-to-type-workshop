@@ -19,13 +19,14 @@ import { useCompiledFont } from "@/lib/typecraft/useCompiledFont";
 import { isTamilCp } from "@/lib/typecraft/tamil";
 import { cn } from "@/lib/utils";
 
-export const GRID_SETS = ["latin-upper", "latin-lower", "digits", "punctuation", "tamil-vowels", "tamil-consonants", "tamil-signs", "tamil-syllables"] as const;
+export const GRID_SETS = ["latin-upper", "latin-lower", "digits", "punctuation", "anti-robot-ligatures", "tamil-vowels", "tamil-consonants", "tamil-signs", "tamil-syllables"] as const;
 const FILTERS = [
   { id: "all", label: "All" },
   { id: "latin-upper", label: "A–Z" },
   { id: "latin-lower", label: "a–z" },
   { id: "digits", label: "0–9" },
   { id: "punctuation", label: "Punctuation" },
+  { id: "anti-robot-ligatures", label: "tt ll ligatures" },
   { id: "tamil-vowels", label: "உயிர் vowels" },
   { id: "tamil-consonants", label: "மெய் consonants" },
   { id: "tamil-signs", label: "Tamil signs" },
@@ -83,45 +84,53 @@ function GridPage() {
   if (!hydrated) return <Loading />;
 
   return (
-    <main className="mx-auto max-w-[1600px] space-y-5 px-4 py-5 sm:px-6">
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="mr-auto">
-          <h1 className="font-display text-4xl leading-tight">Character grid</h1>
-          <p className="text-sm text-muted-foreground">Tap an English or Tamil character to draw it. <span className="font-mono text-xs">{drawn} / {slots.length} drawn</span></p>
-        </div>
-        <div className="flex flex-col items-end gap-1">
-          <DownloadOtfButton />
-          {!full && <span className="text-xs text-muted-foreground">Free: {FREE_EXPORT_LABEL}</span>}
-        </div>
-      </div>
-
-      <CloudBar save={cloud} />
-
-      <section className="space-y-2 rounded-lg border bg-card p-3" aria-label="Live preview">
-        <Input value={text} onChange={(e) => setText(e.target.value)} className="h-11" aria-label="Preview text" />
-        <p
-          className="min-h-20 break-words rounded-md bg-sheet px-3 py-2 text-5xl leading-tight text-ink"
-          style={{ fontFamily: families }}
-        >
-          {text || " "}
-        </p>
-        <p className="text-xs text-muted-foreground">Letters you haven't drawn show in a standard font.</p>
-      </section>
-
-      <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1" role="tablist" aria-label="Character set">
-        {FILTERS.map((f) => (
-          <Button key={f.id} role="tab" aria-selected={filter === f.id} variant={filter === f.id ? "secondary" : "ghost"} className="h-11 shrink-0" onClick={() => setFilter(f.id)}>
-            {f.label}
-          </Button>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(5.5rem,1fr))] gap-2" role="list" aria-label="Characters">
-        {shown.map((s) => (
-          <div role="listitem" key={s.id} className="min-w-0">
-            <GlyphTile slot={s} glyph={glyphs[s.id]} metrics={metrics} locked={!full && !isFreeCp(s.cp)} onOpen={setOpenId} />
+    <div className="flex h-full flex-col overflow-hidden">
+      <div className="flex-none border-b bg-card/50 px-4 pt-4 pb-2 sm:px-6">
+        <div className="mx-auto max-w-[1600px] space-y-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="mr-auto">
+              <h1 className="font-display text-3xl sm:text-4xl leading-tight">Character grid</h1>
+              <p className="text-sm text-muted-foreground">Tap an English or Tamil character to draw it. <span className="font-mono text-xs">{drawn} / {slots.length} drawn</span></p>
+            </div>
+            <div className="flex flex-col items-end gap-1">
+              <DownloadOtfButton />
+              {!full && <span className="text-xs text-muted-foreground">Free: {FREE_EXPORT_LABEL}</span>}
+            </div>
           </div>
-        ))}
+
+          <CloudBar save={cloud} />
+
+          <section className="space-y-2 rounded-lg border bg-card p-3" aria-label="Live preview">
+            <Input value={text} onChange={(e) => setText(e.target.value)} className="h-10" aria-label="Preview text" />
+            <p
+              className="min-h-14 break-words rounded-md bg-sheet px-3 py-2 text-3xl sm:text-4xl leading-tight text-ink"
+              style={{ fontFamily: families, fontFeatureSettings: '"liga" 1, "calt" 1' }}
+            >
+              {text || " "}
+            </p>
+            <p className="text-xs text-muted-foreground">Letters you haven't drawn show in a standard font.</p>
+          </section>
+
+          <div className="scrollbar-thin -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1" role="tablist" aria-label="Character set">
+            {FILTERS.map((f) => (
+              <Button key={f.id} role="tab" aria-selected={filter === f.id} variant={filter === f.id ? "secondary" : "ghost"} className="h-10 shrink-0" onClick={() => setFilter(f.id)}>
+                {f.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="scrollbar-thin flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
+        <div className="mx-auto max-w-[1600px]">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(5.5rem,1fr))] gap-2" role="list" aria-label="Characters">
+            {shown.map((s) => (
+              <div role="listitem" key={s.id} className="min-w-0">
+                <GlyphTile slot={s} glyph={glyphs[s.id]} metrics={metrics} locked={!full && !isFreeCp(s.cp)} onOpen={setOpenId} />
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
 
       <Dialog open={!!slot} onOpenChange={(o) => !o && setOpenId(null)}>
@@ -142,6 +151,6 @@ function GridPage() {
           )}
         </DialogContent>
       </Dialog>
-    </main>
+    </div>
   );
 }

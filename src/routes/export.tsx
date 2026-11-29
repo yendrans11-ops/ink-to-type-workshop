@@ -74,8 +74,9 @@ function ExportPage() {
   const family = compiled ? `"${compiled.family}", var(--font-sans)` : undefined;
 
   return (
-    <main className="mx-auto grid max-w-[1600px] gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[1fr_360px]">
-      <section className="min-w-0 space-y-6">
+    <div className="scrollbar-thin h-full overflow-y-auto overscroll-contain p-4 sm:p-6">
+      <div className="mx-auto grid max-w-[1600px] gap-8 lg:grid-cols-[1fr_360px]">
+        <section className="min-w-0 space-y-6">
         <div>
           <p className="font-mono text-xs uppercase tracking-[0.2em] text-proof">Step 04</p>
           <h1 className="mt-2 font-display text-4xl">Test &amp; export</h1>
@@ -113,7 +114,7 @@ function ExportPage() {
           <ParamSlider label="Size" value={size} min={16} max={200} unit="px" onChange={setSize} />
           <div
             className="min-h-40 overflow-hidden whitespace-pre-wrap break-words rounded-md bg-sheet p-5 leading-[1.25] text-ink"
-            style={{ fontFamily: family, fontSize: size, fontFeatureSettings: caltEnabled ? '"calt" 1' : '"calt" 0' }}
+            style={{ fontFamily: family, fontSize: size, fontFeatureSettings: caltEnabled ? '"liga" 1, "calt" 1' : '"liga" 1, "calt" 0' }}
           >
             {compiled ? text : <span className="font-mono text-sm text-muted-foreground">Building font…</span>}
           </div>
@@ -149,7 +150,7 @@ function ExportPage() {
             {[14, 20, 28, 40, 56].map((s) => (
               <div key={s} className="flex items-baseline gap-4 overflow-hidden whitespace-nowrap">
                 <span className="w-8 shrink-0 font-mono text-[0.68rem] text-muted-foreground">{s}</span>
-                <span style={{ fontFamily: family, fontSize: s, fontFeatureSettings: caltEnabled ? '"calt" 1' : '"calt" 0' }}>{text}</span>
+                <span style={{ fontFamily: family, fontSize: s, fontFeatureSettings: caltEnabled ? '"liga" 1, "calt" 1' : '"liga" 1, "calt" 0' }}>{text}</span>
               </div>
             ))}
           </div>
@@ -158,7 +159,7 @@ function ExportPage() {
         <FontDetailsEditor meta={meta} setMeta={setMeta} errors={fieldErrors} warnings={fieldWarnings} />
       </section>
 
-      <aside className="space-y-4 lg:sticky lg:top-24 lg:self-start">
+      <aside className="space-y-4 lg:sticky lg:top-0 lg:self-start">
         <PreflightPanel result={preflight} />
         <CoverageAdvisor />
         <div className="grid grid-cols-2 gap-2">
@@ -170,7 +171,7 @@ function ExportPage() {
           {compiled ? `${compiled.drawnCount} glyphs` : "…"} · TTF works everywhere; OTF keeps the smoothest curves; Profile installs natively on iPad/iPhone.
         </p>
       </aside>
-
-    </main>
+      </div>
+    </div>
   );
 }

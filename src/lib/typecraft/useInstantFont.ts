@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { mapContours, type P } from "./contours";
 import { strokeOutline } from "./drawing";
 import { CANVAS_EM, compileCanvasFont, fontToCanvas, loadCanvasFont, type CanvasGlyph } from "./fontCompiler";
+import { latinLigatureById } from "./ligatures";
 import { useProject, type GlyphRecord } from "./store";
 import { ligatureById } from "./tamil";
 
@@ -10,8 +11,18 @@ let instance = 0;
 
 /** Drawn strokes become pen-outline polygons; vector-edited, erased, or scanned glyphs use traced outlines. */
 export function toCanvasGlyph(g: GlyphRecord): CanvasGlyph | null {
-  if (ligatureById(g.unicode) || g.isMark) return null;
-  const side = { lsb: g.params.lsb, rsb: g.params.rsb, unicode: g.unicode, name: g.name };
+  if (g.isMark) return null;
+  const latinLig = latinLigatureById(g.unicode);
+  // Skip Tamil joined syllables (handled by full buildOtf); allow Latin ligatures in instant preview.
+  if (ligatureById(g.unicode) && !latinLig) return null;
+
+  const side: Pick<CanvasGlyph, "lsb" | "rsb" | "unicode" | "name" | "components"> = {
+    lsb: g.params.lsb,
+    rsb: g.params.rsb,
+    unicode: g.unicode,
+    name: latinLig ? latinLig.name : g.name,
+    ...(latinLig ? { components: latinLig.seq } : null),
+  };
   if (!g.vectorEdited && g.strokes?.length && !g.strokes.some((s) => s.erase)) {
     return { ...side, polygons: g.strokes.map((s) => strokeOutline(s).map(([x, y]): P => [x * CANVAS_EM, y * CANVAS_EM])) };
   }

@@ -89,7 +89,8 @@ function AuthPage() {
   };
 
   return (
-    <main className="mx-auto flex max-w-sm flex-col gap-6 px-4 py-12">
+    <div className="scrollbar-thin h-full overflow-y-auto overscroll-contain">
+      <div className="mx-auto flex max-w-sm flex-col gap-6 px-4 py-12">
       <div className="text-center">
         <h1 className="font-display text-4xl">{mode === "signup" ? "Create your account" : mode === "forgot" ? "Reset your password" : "Welcome back"}</h1>
         <p className="mt-2 text-sm text-muted-foreground">Save your fonts to your account and open them on your iPad or computer.</p>
@@ -151,6 +152,7 @@ function AuthPage() {
           </form>
         </>
       )}
-    </main>
+      </div>
+    </div>
   );
 }

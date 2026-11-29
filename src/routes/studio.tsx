@@ -345,9 +345,9 @@ function StudioPage() {
   };
 
   return (
-    <main className="mx-auto max-w-[1600px] px-3 py-4 sm:px-6">
-      <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
-        <section className="flex min-w-0 flex-col gap-3">
+    <div className="flex h-full flex-col overflow-hidden">
+      <div className="scrollbar-thin flex-1 min-h-0 overflow-y-auto overscroll-contain lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:overflow-hidden">
+        <section className="scrollbar-thin flex min-w-0 flex-col gap-3 px-3 py-4 sm:px-6 lg:h-full lg:overflow-y-auto lg:overscroll-contain">
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="icon" onClick={() => step(-1)} aria-label="Previous glyph"><ChevronLeft /></Button>
             <div className="min-w-0 px-1">
@@ -440,7 +440,7 @@ function StudioPage() {
           <SyllableSpacingEditor />
         </section>
 
-        <aside className="space-y-3 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:self-start lg:overflow-y-auto">
+        <aside className="scrollbar-thin space-y-3 border-t p-3 sm:px-6 lg:h-full lg:overflow-y-auto lg:overscroll-contain lg:border-t-0 lg:border-l lg:p-4">
           <div className="flex items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2.5">
             <div className="flex items-center gap-2">
               <Layers className="size-4 text-muted-foreground" />
@@ -514,10 +514,10 @@ function StudioPage() {
         </aside>
       </div>
 
-      <div className="sticky bottom-0 z-30 -mx-3 mt-4 border-t bg-background/95 px-3 pt-2 backdrop-blur sm:-mx-6 sm:px-6">
+      <div className="flex-none border-t bg-background/95 px-3 py-2 backdrop-blur sm:px-6">
         <GlyphStrip />
       </div>
-    </main>
+    </div>
   );
 }
 

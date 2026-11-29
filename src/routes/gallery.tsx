@@ -106,81 +106,89 @@ function GalleryPage() {
   const count = others.length + (showCurrent ? 1 : 0);
 
   return (
-    <main className="mx-auto max-w-[1600px] space-y-6 px-4 py-8 sm:px-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="font-mono text-xs uppercase tracking-[0.2em] text-proof">Gallery</p>
-          <h1 className="mt-2 font-display text-4xl">Your fonts</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {count ? `${count} project${count === 1 ? "" : "s"} · type once, compare them all, download the winner.` : "Nothing saved yet."}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {showCurrent && (
-            <Button size="lg" variant="outline" disabled={busy} onClick={() => run(async () => { await duplicateCurrent(); toast.success("Copy opened — tweak it in the Studio"); })}>
-              <Copy /> Duplicate open project
-            </Button>
-          )}
-          <Button size="lg" variant="outline" disabled={busy} onClick={() => run(startBlankProject, "/draw")}><PenLine /> Draw a new font</Button>
-          <Button size="lg" disabled={busy} onClick={() => run(startBlankProject, "/template")}><Plus /> New project</Button>
+    <div className="flex h-full flex-col overflow-hidden">
+      <div className="flex-none border-b bg-card/50 px-4 pt-4 pb-3 sm:px-6">
+        <div className="mx-auto max-w-[1600px] space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <p className="font-mono text-xs uppercase tracking-[0.2em] text-proof">Gallery</p>
+              <h1 className="mt-1 font-display text-3xl sm:text-4xl">Your fonts</h1>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {count ? `${count} project${count === 1 ? "" : "s"} · type once, compare them all, download the winner.` : "Nothing saved yet."}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {showCurrent && (
+                <Button size="lg" variant="outline" disabled={busy} onClick={() => run(async () => { await duplicateCurrent(); toast.success("Copy opened — tweak it in the Studio"); })}>
+                  <Copy /> Duplicate open project
+                </Button>
+              )}
+              <Button size="lg" variant="outline" disabled={busy} onClick={() => run(startBlankProject, "/draw")}><PenLine /> Draw a new font</Button>
+              <Button size="lg" disabled={busy} onClick={() => run(startBlankProject, "/template")}><Plus /> New project</Button>
+            </div>
+          </div>
+
+          <div className="space-y-3 rounded-lg border bg-card px-4 py-3">
+            <div className="scrollbar-thin flex gap-2 overflow-x-auto pb-1">
+              {SPECIMENS.map((s) => (
+                <Button key={s} variant={s === text ? "secondary" : "outline"} onClick={() => setText(s)} className="h-10 max-w-[16rem] shrink-0 justify-start"><span className="truncate">{s}</span></Button>
+              ))}
+            </div>
+            <div className="grid gap-3 md:grid-cols-[1fr_240px_auto] md:items-center">
+              <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} aria-label="Comparison text" className="min-h-10 resize-none text-base" />
+              <ParamSlider label="Size" value={size} min={16} max={140} unit="px" onChange={setSize} />
+              <ToggleGroup type="single" value={view} onValueChange={(v) => v && setView(v as "swipe" | "grid")} variant="outline" aria-label="Layout">
+                <ToggleGroupItem value="swipe" className="h-10 px-3"><GalleryHorizontal /> Swipe</ToggleGroupItem>
+                <ToggleGroupItem value="grid" className="h-10 px-3"><LayoutGrid /> Grid</ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+          </div>
         </div>
       </div>
 
-      <div className="z-30 -mx-4 space-y-3 md:sticky md:top-16 border-b bg-background/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-lg sm:border sm:bg-card sm:px-4">
-        <div className="flex gap-2 overflow-x-auto pb-1">
-          {SPECIMENS.map((s) => (
-            <Button key={s} variant={s === text ? "secondary" : "outline"} onClick={() => setText(s)} className="h-11 max-w-[16rem] shrink-0 justify-start"><span className="truncate">{s}</span></Button>
-          ))}
-        </div>
-        <div className="grid gap-3 md:grid-cols-[1fr_240px_auto] md:items-center">
-          <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} aria-label="Comparison text" className="min-h-11 resize-none text-base" />
-          <ParamSlider label="Size" value={size} min={16} max={140} unit="px" onChange={setSize} />
-          <ToggleGroup type="single" value={view} onValueChange={(v) => v && setView(v as "swipe" | "grid")} variant="outline" aria-label="Layout">
-            <ToggleGroupItem value="swipe" className="h-11 px-3"><GalleryHorizontal /> Swipe</ToggleGroupItem>
-            <ToggleGroupItem value="grid" className="h-11 px-3"><LayoutGrid /> Grid</ToggleGroupItem>
-          </ToggleGroup>
-        </div>
-      </div>
-
-      {count === 0 ? (
-        <div className="rounded-lg border border-dashed p-10 text-center">
-          <p className="font-display text-2xl">No fonts to compare yet</p>
-          <p className="mt-2 text-sm text-muted-foreground">Trace a template — or try the sample sheet — and it will show up here.</p>
-          <Button asChild className="mt-5"><Link to="/upload">Upload a template</Link></Button>
-        </div>
-      ) : (
-        <Cards view={view}>
-          {[
-            ...(showCurrent
-              ? [
+      <div className="scrollbar-thin flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6">
+        <div className="mx-auto max-w-[1600px]">
+          {count === 0 ? (
+            <div className="rounded-lg border border-dashed p-10 text-center">
+              <p className="font-display text-2xl">No fonts to compare yet</p>
+              <p className="mt-2 text-sm text-muted-foreground">Trace a template — or try the sample sheet — and it will show up here.</p>
+              <Button asChild className="mt-5"><Link to="/upload">Upload a template</Link></Button>
+            </div>
+          ) : (
+            <Cards view={view}>
+              {[
+                ...(showCurrent
+                  ? [
+                      <ProjectCard
+                        key={current.projectId}
+                        data={current}
+                        isCurrent
+                        text={text}
+                        size={size}
+                        delay={0}
+                        onOpen={() => void navigate({ to: "/studio" })}
+                        onDraw={() => void navigate({ to: "/draw" })}
+                      />,
+                    ]
+                  : []),
+                ...others.map(({ entry, data }, i) => (
                   <ProjectCard
-                    key={current.projectId}
-                    data={current}
-                    isCurrent
+                    key={entry.id}
+                    data={data}
+                    updatedAt={entry.updatedAt}
                     text={text}
                     size={size}
-                    delay={0}
-                    onOpen={() => void navigate({ to: "/studio" })}
-                    onDraw={() => void navigate({ to: "/draw" })}
-                  />,
-                ]
-              : []),
-            ...others.map(({ entry, data }, i) => (
-              <ProjectCard
-                key={entry.id}
-                data={data}
-                updatedAt={entry.updatedAt}
-                text={text}
-                size={size}
-                delay={(i + 1) * 120}
-                onOpen={() => run(() => switchProject(entry.id), "/studio")}
-                onDraw={() => run(() => switchProject(entry.id), "/draw")}
-                onDelete={() => setToDelete(entry)}
-              />
-            )),
-          ]}
-        </Cards>
-      )}
+                    delay={(i + 1) * 120}
+                    onOpen={() => run(() => switchProject(entry.id), "/studio")}
+                    onDraw={() => run(() => switchProject(entry.id), "/draw")}
+                    onDelete={() => setToDelete(entry)}
+                  />
+                )),
+              ]}
+            </Cards>
+          )}
+        </div>
+      </div>
 
       <AlertDialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
         <AlertDialogContent>
@@ -202,7 +210,7 @@ function GalleryPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </main>
+    </div>
   );
 }
 

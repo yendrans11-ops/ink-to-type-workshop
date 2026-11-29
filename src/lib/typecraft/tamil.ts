@@ -1,3 +1,5 @@
+import { latinLigatureById } from "./ligatures";
+
 // Tamil shaping data: drawn syllable ligatures (கு, கூ, டி, க்ஷ …), their internal ids, and pulli composites.
 // Syllables are stored like characters, keyed by a private id in Supplementary Private Use Area-A. They are
 // exported unencoded and reached only through GSUB ligatures, so the private ids never appear in the font's cmap.
@@ -49,6 +51,8 @@ export const isTamilCp = (cp: number) => (cp >= 0x0b80 && cp <= 0x0bff) || isLig
 
 /** The text a glyph stands for: one character, or the whole syllable for a ligature. */
 export function charText(cp: number): string {
+  const latLig = latinLigatureById(cp);
+  if (latLig) return latLig.label;
   const lig = byId.get(cp);
   if (lig) return String.fromCodePoint(...lig.seq);
   try {

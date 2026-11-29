@@ -9,6 +9,7 @@ import { DEFAULT_LASSO_THRESHOLD, type CloseMode } from "@/lib/typecraft/lasso";
 import { createLazyTether, stepLazyTether, type LazyTetherState } from "@/lib/typecraft/lazyTether";
 import { TILE, UNITS_PER_EM } from "@/lib/typecraft/trace";
 import { BOX_GUIDES } from "@/lib/typecraft/template";
+import { latinLigatureById } from "@/lib/typecraft/ligatures";
 import { charText } from "@/lib/typecraft/tamil";
 import {
   clearSelection,
@@ -298,6 +299,30 @@ export function GlyphCanvas({
       ctx.beginPath(); ctx.roundRect(8, sy - 11, tw, 22, 11); ctx.fill(); ctx.stroke();
       ctx.fillStyle = strong ? c.card : c.guide;
       ctx.fillText(text, 16, sy + 4);
+    }
+
+    // Dual-letter ghost & crossbar bridge guide for Latin Anti-Robot ligatures
+    const latLig = latinLigatureById(glyph.unicode);
+    if (latLig) {
+      const refWidth = Math.max(adv, 640);
+      const bridgeY = fy(metrics.xHeight);
+      ctx.save();
+      ctx.globalAlpha = 0.1;
+      ctx.fillStyle = c.fg;
+      const ghostSize = Math.max(24, Math.round(metrics.capHeight * K * 0.95));
+      ctx.font = `400 ${ghostSize}px "IBM Plex Sans", sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "alphabetic";
+      ctx.fillText(latLig.label, fx(refWidth / 2), fy(0));
+      ctx.globalAlpha = 0.45;
+      ctx.strokeStyle = c.proof;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.moveTo(fx(refWidth * 0.28), bridgeY);
+      ctx.quadraticCurveTo(fx(refWidth * 0.5), fy(metrics.xHeight + 48), fx(refWidth * 0.72), bridgeY);
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Glyph outline

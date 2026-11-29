@@ -6,7 +6,8 @@ import { Font, Glyph, Path } from "opentype.js";
 import { applyAlternateToFontContours, variantTransformFor } from "./caltGenerator";
 import { bboxOf, mapContours, reverseContour, signedArea, type Contour, type P } from "./contours";
 import { DEFAULT_META, finalizeSfnt } from "./font";
-import { buildGsub, type CaltRule } from "./gsub";
+import { buildGsub, type CaltRule, type LigatureRule } from "./gsub";
+import { latinLigatureById } from "./ligatures";
 import { resolveNames } from "./naming";
 
 export const UNITS_PER_EM = 1000;
@@ -14,10 +15,11 @@ export const CANVAS_EM = 500;
 export const CANVAS_BASELINE = 400;
 export const DEFAULT_SIDE_BEARING = 40;
 
-/** One drawn character. Shapes are closed polygons and/or Bézier contours, both in canvas pixels. */
+/** One drawn character or ligature. Shapes are closed polygons and/or Bézier contours, both in canvas pixels. */
 export type CanvasGlyph = {
   unicode: number;
   name?: string;
+  components?: number[]; // codepoint sequence this glyph substitutes (e.g. [0x74, 0x74])
   polygons?: P[][];
   contours?: Contour[];
   /** Space left and right of the ink (font units). Defaults to 40. */
@@ -75,7 +77,7 @@ function toPath(contours: Contour[]) {
   return path;
 }
 
-/** Compiles drawn glyphs into OTF bytes (with a .notdef box, space, and optional calt alternates). Later duplicates of a codepoint are ignored. */
+/** Compiles drawn glyphs into OTF bytes (with a .notdef box, space, liga ligatures, and optional calt alternates). Later duplicates of a codepoint are ignored. */
 export function compileCanvasFont(glyphs: CanvasGlyph[], opts: CompileOptions = {}): ArrayBuffer {
   const { familyName = "Canvas Preview", canvasEm = CANVAS_EM, baseline = CANVAS_BASELINE, spaceWidth = 260, calt = true } = opts;
   const notdef = new Path();
@@ -85,15 +87,26 @@ export function compileCanvasFont(glyphs: CanvasGlyph[], opts: CompileOptions = 
     new Glyph({ name: "space", unicode: 0x20, unicodes: [0x20], advanceWidth: spaceWidth, path: new Path() }),
   ];
   const used = new Set([0x20]);
+  const glyphIdByUnicode = new Map<number, number>();
+  const pendingLigatures: { ligIdx: number; components: number[] }[] = [];
   const caltPending: { baseIdx: number; baseName: string; unicode: number; contours: Contour[]; lsb: number; rsb: number; width: number }[] = [];
   for (const g of glyphs) {
     if (used.has(g.unicode)) continue;
     const laid = layoutCanvasGlyph(g, canvasEm, baseline);
     if (!laid.contours.length) continue;
     used.add(g.unicode);
-    const baseName = g.name ?? `uni${g.unicode.toString(16).toUpperCase().padStart(4, "0")}`;
+    const latLig = latinLigatureById(g.unicode);
+    const components = g.components ?? latLig?.seq;
+    const baseName = g.name ?? latLig?.name ?? `uni${g.unicode.toString(16).toUpperCase().padStart(4, "0")}`;
     const baseIdx = list.length;
+    if (components?.length) {
+      // Unencoded ligature glyph: omit unicode mapping so cmap stays clean and GSUB 'liga' owns substitution.
+      list.push(new Glyph({ name: baseName, advanceWidth: laid.advanceWidth, path: toPath(laid.contours) }));
+      pendingLigatures.push({ ligIdx: baseIdx, components });
+      continue;
+    }
     list.push(new Glyph({ name: baseName, unicode: g.unicode, unicodes: [g.unicode], advanceWidth: laid.advanceWidth, path: toPath(laid.contours) }));
+    glyphIdByUnicode.set(g.unicode, baseIdx);
     if (calt && laid.bbox) {
       caltPending.push({
         baseIdx,
@@ -104,6 +117,13 @@ export function compileCanvasFont(glyphs: CanvasGlyph[], opts: CompileOptions = 
         rsb: g.rsb ?? DEFAULT_SIDE_BEARING,
         width: laid.bbox.xMax - laid.bbox.xMin,
       });
+    }
+  }
+  const ligatureRules: LigatureRule[] = [];
+  for (const pl of pendingLigatures) {
+    const compGids = pl.components.map((cp) => glyphIdByUnicode.get(cp));
+    if (compGids.every((gid) => gid !== undefined)) {
+      ligatureRules.push({ components: compGids as number[], glyph: pl.ligIdx });
     }
   }
   const caltRules: CaltRule[] = [];
@@ -136,7 +156,9 @@ export function compileCanvasFont(glyphs: CanvasGlyph[], opts: CompileOptions = 
     descender: -(canvasEm - baseline) * (UNITS_PER_EM / canvasEm),
     glyphs: list,
   } as ConstructorParameters<typeof Font>[0]);
-  const gsub = caltRules.length ? buildGsub({ conjuncts: [], syllables: [], calt: caltRules }) : null;
+  const gsub = (caltRules.length || ligatureRules.length)
+    ? buildGsub({ conjuncts: [], syllables: [], ligatures: ligatureRules, calt: caltRules })
+    : null;
   // opentype.js leaves name records blank; write real ones so every browser accepts the font.
   return finalizeSfnt(font.toArrayBuffer(), resolveNames({ ...DEFAULT_META, familyName }), gsub);
 }

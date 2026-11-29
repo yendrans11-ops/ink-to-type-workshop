@@ -183,10 +183,12 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
-        <div className="min-h-dvh">
-          <AppHeader />
+        <div className="flex h-dvh w-screen flex-col overflow-hidden bg-background select-none">
+          <AppHeader className="flex-none" />
           {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-          <Outlet />
+          <main className="relative flex-1 min-h-0 w-full overflow-hidden">
+            <Outlet />
+          </main>
         </div>
         <Toaster position="bottom-center" />
       </AuthProvider>

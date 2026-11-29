@@ -48,7 +48,8 @@ function Home() {
   };
 
   return (
-    <main className="mx-auto max-w-[1600px] px-4 pb-24 sm:px-6">
+    <div className="scrollbar-thin h-full overflow-y-auto overscroll-contain">
+      <div className="mx-auto max-w-[1600px] px-4 pb-24 sm:px-6">
       <section className="grid items-center gap-10 py-12 lg:grid-cols-[1.05fr_1fr] lg:py-20">
         <div className="animate-ink-in">
           <p className="font-mono text-xs uppercase tracking-[0.2em] text-proof">Handwriting → TTF · OTF</p>
@@ -98,6 +99,7 @@ function Home() {
           ))}
         </ol>
       </section>
-    </main>
+      </div>
+    </div>
   );
 }

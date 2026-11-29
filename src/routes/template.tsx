@@ -89,8 +89,9 @@ function TemplatePage() {
   };
 
   return (
-    <main className="mx-auto grid max-w-[1600px] gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[360px_1fr]">
-      <aside className="space-y-6 lg:sticky lg:top-24 lg:self-start">
+    <div className="scrollbar-thin h-full overflow-y-auto overscroll-contain p-4 sm:p-6">
+      <div className="mx-auto grid max-w-[1600px] gap-8 lg:grid-cols-[360px_1fr]">
+        <aside className="space-y-6 lg:sticky lg:top-0 lg:self-start">
         <div>
           <p className="font-mono text-xs uppercase tracking-[0.2em] text-proof">Step 01</p>
           <h1 className="mt-2 font-display text-4xl">Template</h1>
@@ -175,6 +176,7 @@ function TemplatePage() {
           </figure>
         ))}
       </section>
-    </main>
+      </div>
+    </div>
   );
 }

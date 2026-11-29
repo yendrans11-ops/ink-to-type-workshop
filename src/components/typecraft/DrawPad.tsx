@@ -1,6 +1,5 @@
 // Square Apple Pencil / touch / mouse drawing surface spanning the whole em, with the project's metric guides.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Eraser, PenLine } from "lucide-react";
 import { toSvgD, type Contour } from "@/lib/typecraft/contours";
 import { CANVAS_HEADROOM, CANVAS_SIDE_PAD, compactStroke, nibWidth, paintStroke, paintStrokes, unitsToPadY, type Stroke } from "@/lib/typecraft/drawing";
 import type { Metrics } from "@/lib/typecraft/font";
@@ -9,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { FittedGlyphGuide } from "./FittedGlyphGuide";
 import { DEFAULT_LASSO_THRESHOLD, resolveLasso, type CloseMode, type Point } from "@/lib/typecraft/lasso";
 import { createLazyTether, stepLazyTether, type LazyTetherState } from "@/lib/typecraft/lazyTether";
+import { latinLigatureByText } from "@/lib/typecraft/ligatures";
 import { isSharpCorner, stabilizePencilSample, type PencilSample } from "@/lib/typecraft/pencilInput";
 
 export type DrawTool = "pen" | "eraser" | "lasso";
@@ -722,6 +722,8 @@ export function DrawPad({
   const yMinPad = PAD_Y0;
   const yMaxPad = PAD_Y0 + PAD_SPAN;
   const nib = (nibWidth(brush, 0.5) / U) * 100;
+  const latinLig = !ghostTamil && ghost ? latinLigatureByText(ghost) : undefined;
+  const joinBridgeY = unitsToPadY(metrics.xHeight) * U;
 
   return (
     <div ref={wrapRef} className={cn("relative aspect-square w-full touch-none select-none overflow-hidden overscroll-none rounded-xl border-2 bg-sheet shadow-sheet [-webkit-touch-callout:none] [-webkit-user-select:none]", className)}>
@@ -736,6 +738,20 @@ export function DrawPad({
             <line key={t} x1={xMinPad} x2={xMinPad + (t % 500 === 0 ? 18 : 10)} y1={unitsToPadY(TILE_ASCENDER - t) * U} y2={unitsToPadY(TILE_ASCENDER - t) * U} className="stroke-muted-foreground/40" strokeWidth={1.5} />
           ))}
           <line x1={U / 2} x2={U / 2} y1={yMinPad + m} y2={yMaxPad - m} className="stroke-guide-soft" strokeWidth={1.5} strokeDasharray="6 10" />
+          {latinLig && (
+            <g aria-hidden>
+              {/* Dual-character rhythm guides & organic crossbar/join bridge for Anti-Robot ligatures */}
+              <line x1={U * 0.25} x2={U * 0.25} y1={yMinPad + m} y2={yMaxPad - m} className="stroke-guide-soft/60" strokeWidth={1.25} strokeDasharray="4 10" />
+              <line x1={U * 0.75} x2={U * 0.75} y1={yMinPad + m} y2={yMaxPad - m} className="stroke-guide-soft/60" strokeWidth={1.25} strokeDasharray="4 10" />
+              <path
+                d={`M${U * 0.3} ${joinBridgeY} Q${U * 0.5} ${joinBridgeY - 48} ${U * 0.7} ${joinBridgeY}`}
+                fill="none"
+                className="stroke-proof/45"
+                strokeWidth={2.5}
+                strokeDasharray="10 8"
+              />
+            </g>
+          )}
           {lines.map((l) => (
             <line key={l.key} x1={xMinPad} x2={xMaxPad} y1={l.y} y2={l.y} className={l.strong ? "stroke-guide" : "stroke-guide-soft"} strokeWidth={l.strong ? 4 : 2.5} strokeDasharray={l.strong || l.key === "ascender" || l.key === "desc" ? undefined : "14 12"} />
           ))}
@@ -800,25 +816,6 @@ export function DrawPad({
           aria-label="Reset zoom"
         >
           {Math.round(view.scale * 100)}% · Reset
-        </button>
-      )}
-
-      {/* Floating Apple Pencil 2 Tool Switcher Trigger */}
-      {onToggleTool && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleTool();
-            triggerFeedback(tool === "pen" ? "Switched to Eraser" : "Switched to Pen");
-          }}
-          className="absolute bottom-3 left-3 z-10 flex h-10 items-center gap-2 rounded-full border-2 border-border/80 bg-background/95 px-3.5 py-1 text-xs font-semibold text-foreground shadow-md backdrop-blur hover:bg-accent active:scale-95 transition-all touch-none select-none [-webkit-user-select:none] cursor-pointer"
-          aria-label={`Toggle tool (Current: ${tool})`}
-          title="Apple Pencil double-tap or tap here to switch between pen and eraser"
-        >
-          {tool === "pen" ? <Eraser className="size-4 text-destructive" /> : <PenLine className="size-4 text-primary" />}
-          <span>{tool === "pen" ? "Eraser" : "Pen"}</span>
-          <span className="font-mono text-[0.62rem] text-muted-foreground hidden sm:inline">(Pencil Double-Tap)</span>
         </button>
       )}
 

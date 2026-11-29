@@ -97,7 +97,8 @@ function UploadPage() {
   };
 
   return (
-    <main className="mx-auto grid max-w-[1600px] gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[1fr_340px]">
+    <div className="scrollbar-thin h-full overflow-y-auto overscroll-contain p-4 sm:p-6">
+      <div className="mx-auto grid max-w-[1600px] gap-8 lg:grid-cols-[1fr_340px]">
       <section className="min-w-0 space-y-6">
         <div>
           <p className="font-mono text-xs uppercase tracking-[0.2em] text-proof">Step 02</p>
@@ -149,7 +150,7 @@ function UploadPage() {
         ))}
       </section>
 
-      <aside className="space-y-5 lg:sticky lg:top-24 lg:self-start">
+      <aside className="space-y-5 lg:sticky lg:top-0 lg:self-start">
         <div className="space-y-4 rounded-lg border bg-card p-4">
           <h2 className="text-sm font-semibold">Tracing</h2>
           <ParamSlider label="Ink threshold" hint="Higher picks up lighter strokes" value={preprocess.threshold} min={40} max={240} onChange={(v) => tune({ threshold: v })} />
@@ -176,6 +177,7 @@ function UploadPage() {
           )}
         </div>
       </aside>
-    </main>
+      </div>
+    </div>
   );
 }

@@ -3,7 +3,12 @@
 
 export type LigatureRule = { components: number[]; glyph: number }; // glyph ids
 export type CaltRule = { base: number; alt1: number; alt2: number }; // glyph ids for base -> .alt1 -> .alt2
-export type GsubInput = { conjuncts: LigatureRule[]; syllables: LigatureRule[]; calt?: CaltRule[] };
+export type GsubInput = {
+  conjuncts?: LigatureRule[];
+  syllables?: LigatureRule[];
+  ligatures?: LigatureRule[]; // Generic/Latin standard ligatures for 'liga'
+  calt?: CaltRule[];
+};
 
 export class Writer {
   bytes: number[] = [];
@@ -129,11 +134,14 @@ function caltChainLookup(rules: CaltRule[], alt1LookupIdx: number, alt2LookupIdx
   return lookup.bytes;
 }
 
-export function buildGsub({ conjuncts, syllables, calt = [] }: GsubInput): Uint8Array {
+export function buildGsub({ conjuncts = [], syllables = [], ligatures = [], calt = [] }: GsubInput): Uint8Array {
   const lookups: number[][] = [];
   const conjunctIdx = conjuncts.length ? lookups.push(ligatureLookup(conjuncts)) - 1 : -1;
   const syllableIdx = syllables.length ? lookups.push(ligatureLookup(syllables)) - 1 : -1;
-  const all = [conjunctIdx, syllableIdx].filter((i) => i >= 0);
+  const latinLigaIdx = ligatures.length ? lookups.push(ligatureLookup(ligatures)) - 1 : -1;
+
+  const allTamilLiga = [conjunctIdx, syllableIdx].filter((i) => i >= 0);
+  const allLatinLiga = [latinLigaIdx].filter((i) => i >= 0);
 
   let caltIdx = -1;
   if (calt.length) {
@@ -142,27 +150,25 @@ export function buildGsub({ conjuncts, syllables, calt = [] }: GsubInput): Uint8
     caltIdx = lookups.push(caltChainLookup(calt, single1Idx, single2Idx)) - 1;
   }
 
-  // Features MUST be sorted alphabetically by tag.
+  // Features MUST be sorted alphabetically by tag: 'akhn', 'calt', 'liga', 'psts'.
   const features: FeatureDef[] = [];
   if (conjunctIdx >= 0) features.push({ tag: "akhn", lookups: [conjunctIdx] });
   if (caltIdx >= 0) features.push({ tag: "calt", lookups: [caltIdx] });
-  if (all.length) features.push({ tag: "liga", lookups: all });
+  const combinedLigaLookups = [...allTamilLiga, ...allLatinLiga];
+  if (combinedLigaLookups.length) features.push({ tag: "liga", lookups: combinedLigaLookups });
   if (syllableIdx >= 0) features.push({ tag: "psts", lookups: [syllableIdx] });
+
   const fi = (tag: string) => features.findIndex((f) => f.tag === tag);
-  const indic = [fi("akhn"), fi("calt"), fi("psts")].filter((i) => i >= 0);
   const dflt = [fi("calt"), fi("liga")].filter((i) => i >= 0);
-  const scripts: ScriptDef[] = caltIdx >= 0
-    ? [
-        { tag: "DFLT", features: dflt },
-        { tag: "latn", features: [fi("calt")] },
-        { tag: "taml", features: indic },
-        { tag: "tml2", features: indic },
-      ]
-    : [
-        { tag: "DFLT", features: dflt },
-        { tag: "taml", features: indic },
-        { tag: "tml2", features: indic },
-      ];
+  const latn = [fi("calt"), fi("liga")].filter((i) => i >= 0);
+  const indic = [fi("akhn"), fi("calt"), fi("psts")].filter((i) => i >= 0);
+  const hasLatin = caltIdx >= 0 || latinLigaIdx >= 0;
+  const scripts: ScriptDef[] = [
+    { tag: "DFLT", features: dflt },
+    ...(hasLatin ? [{ tag: "latn", features: latn }] : []),
+    { tag: "taml", features: indic },
+    { tag: "tml2", features: indic },
+  ];
 
   return layoutTable(scripts, features, lookups, "GSUB");
 }

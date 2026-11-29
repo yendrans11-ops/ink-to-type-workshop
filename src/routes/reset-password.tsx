@@ -39,7 +39,8 @@ function ResetPasswordPage() {
   };
 
   return (
-    <main className="mx-auto flex max-w-sm flex-col gap-6 px-4 py-12">
+    <div className="scrollbar-thin h-full overflow-y-auto overscroll-contain">
+      <div className="mx-auto flex max-w-sm flex-col gap-6 px-4 py-12">
       <h1 className="text-center font-display text-4xl">Set a new password</h1>
       {ready && !recovery ? (
         <p className="text-center text-sm text-muted-foreground">This link has expired or was already used. Ask for a new one from the sign-in page.</p>
@@ -52,6 +53,7 @@ function ResetPasswordPage() {
           <Button type="submit" className="h-11 w-full" disabled={busy || !recovery}>{busy && <Loader2 className="animate-spin" />} Save password</Button>
         </form>
       )}
-    </main>
+      </div>
+    </div>
   );
 }

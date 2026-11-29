@@ -9,6 +9,7 @@ import { listSyllables, syllableKerning, type CpPair } from "./syllables";
 import { layoutGlyph, type GlyphParams } from "./layout";
 import { resolveNames, type ResolvedNames } from "./naming";
 import { buildNameTable, readSfnt, writeSfnt } from "./sfnt";
+import { latinLigatureById } from "./ligatures";
 import { isTamilConsonant, isTamilCp, isTamilSign, ligatureById, PULLI, type LigatureKind } from "./tamil";
 import { otfToTtf } from "./ttf";
 import { UNITS_PER_EM } from "./trace";
@@ -63,7 +64,7 @@ export type ExportGlyph = {
   advance: number;
   contours: Contour[];
   components?: number[];
-  ligatureKind?: LigatureKind;
+  ligatureKind?: LigatureKind | "latin";
   isMark?: boolean;
   /** Unencoded calt alternate: the base codepoint it alternates for, and its variant slot (1 or 2). */
   altOf?: number;
@@ -135,6 +136,18 @@ export function collectExportGlyphs(
     }
     if (usedCp.has(s.unicode)) { skippedDuplicates.push(s.unicode); continue; }
     usedCp.add(s.unicode);
+    const latLig = latinLigatureById(s.unicode);
+    if (latLig) {
+      const laid = layoutGlyph(s.traced, s.params, false);
+      glyphs.push({
+        name: uniqueName(latLig.name),
+        advance: laid.advance,
+        contours: laid.contours,
+        components: latLig.seq,
+        ligatureKind: "latin",
+      });
+      continue;
+    }
     const lig = ligatureById(s.unicode);
     const mark = lig ? false : s.isMark;
     const laid = layoutGlyph(s.traced, s.params, mark);
@@ -302,13 +315,14 @@ export function buildKerningGpos(glyphs: ExportGlyph[], kerning: CpPair[]): Uint
   );
 }
 
-/** GSUB with Tamil ligatures and/or calt contextual alternates, or null when the font needs neither. */
+/** GSUB with Tamil ligatures, Latin 'liga' ligatures, and/or calt contextual alternates, or null when unneeded. */
 export function buildTamilGsub(glyphs: ExportGlyph[]): Uint8Array | null {
   const hasTamil = glyphs.some((g) => (g.unicode !== undefined && isTamilCp(g.unicode)) || g.components);
   const gid = new Map<number, number>();
   glyphs.forEach((g, i) => g.unicode !== undefined && gid.set(g.unicode, i));
   const conjuncts: LigatureRule[] = [];
   const syllables: LigatureRule[] = [];
+  const latinLigatures: LigatureRule[] = [];
   const caltMap = new Map<number, { alt1?: number; alt2?: number }>();
 
   glyphs.forEach((g, i) => {
@@ -325,7 +339,11 @@ export function buildTamilGsub(glyphs: ExportGlyph[]): Uint8Array | null {
     if (!g.components) return;
     const ids = g.components.map((c) => gid.get(c));
     if (ids.some((id) => id === undefined)) return;
-    (g.ligatureKind === "conjunct" ? conjuncts : syllables).push({ components: ids as number[], glyph: i });
+    if (g.ligatureKind === "latin" || g.components.every((c) => !isTamilCp(c))) {
+      latinLigatures.push({ components: ids as number[], glyph: i });
+    } else {
+      (g.ligatureKind === "conjunct" ? conjuncts : syllables).push({ components: ids as number[], glyph: i });
+    }
   });
 
   const calt: CaltRule[] = [];
@@ -335,9 +353,11 @@ export function buildTamilGsub(glyphs: ExportGlyph[]): Uint8Array | null {
     }
   }
 
-  if (!hasTamil && !calt.length) return null;
-  return buildGsub({ conjuncts, syllables, calt });
+  if (!hasTamil && !calt.length && !latinLigatures.length) return null;
+  return buildGsub({ conjuncts, syllables, ligatures: latinLigatures, calt });
 }
+
+export const buildFontGsub = buildTamilGsub;
 
 function toOpentypePath(contours: Contour[]): Path {
   const path = new Path();

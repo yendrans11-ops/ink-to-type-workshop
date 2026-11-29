@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { Grid3x3, LayoutGrid, PenLine } from "lucide-react";
 import { AccountButton } from "@/components/typecraft/AccountButton";
+import { cn } from "@/lib/utils";
 
 const STEPS = [
   { to: "/template", n: "01", label: "Template" },
@@ -9,10 +10,10 @@ const STEPS = [
   { to: "/export", n: "04", label: "Test & export" },
 ] as const;
 
-export function AppHeader() {
+export function AppHeader({ className }: { className?: string }) {
   return (
-    <header className="sticky top-0 z-40 border-b bg-background/90 backdrop-blur supports-[backdrop-filter]:bg-background/75">
-      <div className="mx-auto flex h-16 max-w-[1600px] items-center gap-4 px-4 sm:px-6">
+    <header className={cn("z-40 border-b bg-background/90 backdrop-blur supports-[backdrop-filter]:bg-background/75", className)}>
+      <div className="mx-auto flex h-12 sm:h-14 max-w-[1600px] items-center gap-4 px-3 sm:px-6">
         <Link to="/" className="flex shrink-0 items-baseline gap-1.5">
           <span className="font-display text-[1.65rem] leading-none">TypeCraft</span>
           <span className="hidden size-1.5 rounded-full bg-proof sm:block" aria-hidden />
