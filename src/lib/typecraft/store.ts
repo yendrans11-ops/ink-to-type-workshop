@@ -45,10 +45,17 @@ export const DEFAULT_METRICS: Metrics = { ascender: 800, capHeight: 700, xHeight
 export const DEFAULT_PREPROCESS: Preprocess = { threshold: 150, denoise: 1, smoothing: 1, optimize: 0.2 };
 export { DEFAULT_META };
 
+export type CustomCharset = {
+  id: string;
+  title: string;
+  chars: string;
+};
+
 export type ProjectData = {
   /** Stable id of this font project in the gallery library (library.ts). */
   projectId: string;
   charsetIds: string[];
+  customCharsets: CustomCharset[];
   extraChars: string;
   ghost: boolean;
   /** Which template page format uploads are read with (paper sheet or iPad drawing-app page). */
@@ -70,6 +77,9 @@ type ProjectState = ProjectData & {
   batchIds: string[];
   tracing: { done: number; total: number } | null;
   setCharsets: (ids: string[]) => void;
+  addCustomCharset: (title: string, chars: string) => CustomCharset;
+  updateCustomCharset: (id: string, patch: Partial<Pick<CustomCharset, "title" | "chars">>) => void;
+  deleteCustomCharset: (id: string) => void;
   setExtraChars: (s: string) => void;
   setGhost: (b: boolean) => void;
   setTemplateFormat: (f: TemplateFormat) => void;
@@ -77,7 +87,7 @@ type ProjectState = ProjectData & {
   drawGlyph: (slot: Slot, source: Uint8Array, strokes: Stroke[]) => void;
   ingestTiles: (tiles: { slot: Slot; source: Uint8Array }[]) => void;
   setTraced: (id: string, traced: Contour[], empty: boolean) => void;
-  setVectorContours: (id: string, traced: Contour[], paramsPatch?: Partial<GlyphParams>) => void;
+  setVectorContours: (id: string, traced: Contour[], paramsPatch?: Partial<GlyphParams>, slot?: Slot) => void;
   updateParams: (ids: string[], p: Partial<GlyphParams>) => void;
   resetParams: (ids: string[]) => void;
   setUnicode: (id: string, cp: number) => void;
@@ -106,6 +116,7 @@ export function emptyProject(): ProjectData {
   return {
     projectId: newProjectId(),
     charsetIds: DEFAULT_CHARSETS,
+    customCharsets: [],
     extraChars: "",
     ghost: false,
     templateFormat: "print",
@@ -124,6 +135,7 @@ export function projectSnapshot(s: ProjectData): ProjectData {
   return {
     projectId: s.projectId,
     charsetIds: s.charsetIds,
+    customCharsets: s.customCharsets,
     extraChars: s.extraChars,
     ghost: s.ghost,
     templateFormat: s.templateFormat,
@@ -140,7 +152,15 @@ export function projectSnapshot(s: ProjectData): ProjectData {
 /** Fills fields that older saved projects don't have yet. */
 export function normalizeProject(p: Partial<ProjectData>): ProjectData {
   const base = emptyProject();
-  return { ...base, ...p, projectId: p.projectId ?? base.projectId, meta: { ...DEFAULT_META, ...p.meta }, syllableSpacing: p.syllableSpacing ?? {}, templateFormat: p.templateFormat ?? "print" };
+  return {
+    ...base,
+    ...p,
+    projectId: p.projectId ?? base.projectId,
+    customCharsets: Array.isArray(p.customCharsets) ? p.customCharsets : [],
+    meta: { ...DEFAULT_META, ...p.meta },
+    syllableSpacing: p.syllableSpacing ?? {},
+    templateFormat: p.templateFormat ?? "print",
+  };
 }
 
 let pendingWrite: ReturnType<typeof setTimeout> | undefined;
@@ -174,6 +194,35 @@ export const useProject = create<ProjectState>()(
       tracing: null,
 
       setCharsets: (charsetIds) => set({ charsetIds }),
+      addCustomCharset: (title, chars) => {
+        const cleanTitle = title.trim().slice(0, 40) || "Custom set";
+        const cleanChars = Array.from(chars).filter((ch) => (ch.codePointAt(0) ?? 0) > 0x20).join("");
+        const entry: CustomCharset = { id: `cset-${newProjectId().slice(0, 8)}`, title: cleanTitle, chars: cleanChars };
+        set((s) => ({
+          customCharsets: [...s.customCharsets, entry],
+          charsetIds: s.charsetIds.includes(entry.id) ? s.charsetIds : [...s.charsetIds, entry.id],
+        }));
+        return entry;
+      },
+      updateCustomCharset: (id, patch) =>
+        set((s) => ({
+          customCharsets: s.customCharsets.map((c) =>
+            c.id === id
+              ? {
+                  ...c,
+                  ...(patch.title !== undefined ? { title: patch.title.trim().slice(0, 40) || c.title } : null),
+                  ...(patch.chars !== undefined
+                    ? { chars: Array.from(patch.chars).filter((ch) => (ch.codePointAt(0) ?? 0) > 0x20).join("") }
+                    : null),
+                }
+              : c,
+          ),
+        })),
+      deleteCustomCharset: (id) =>
+        set((s) => ({
+          customCharsets: s.customCharsets.filter((c) => c.id !== id),
+          charsetIds: s.charsetIds.filter((x) => x !== id),
+        })),
       setExtraChars: (extraChars) => set({ extraChars }),
       setGhost: (ghost) => set({ ghost }),
       setTemplateFormat: (templateFormat) => set({ templateFormat }),
@@ -200,21 +249,34 @@ export const useProject = create<ProjectState>()(
         }),
       setTraced: (id, traced, empty) =>
         set((s) => (s.glyphs[id] ? { glyphs: { ...s.glyphs, [id]: { ...s.glyphs[id], traced, empty, vectorEdited: false } } } : s)),
-      setVectorContours: (id, traced, paramsPatch) =>
+      setVectorContours: (id, traced, paramsPatch, slot) =>
         set((s) => {
-          const g = s.glyphs[id];
-          if (!g) return s;
+          const prev = s.glyphs[id];
+          if (!prev && !slot) return s;
+          const base: GlyphRecord =
+            prev ?? {
+              id: slot!.id,
+              name: slot!.name,
+              unicode: slot!.cp,
+              templateCp: slot!.cp,
+              isMark: slot!.isMark,
+              source: null,
+              traced: null,
+              empty: true,
+              params: { ...DEFAULT_PARAMS, ...(slot!.isMark ? { lsb: 0, rsb: 20 } : null) },
+            };
           return {
             glyphs: {
               ...s.glyphs,
               [id]: {
-                ...g,
+                ...base,
                 traced,
                 empty: traced.length === 0,
                 vectorEdited: true,
-                params: paramsPatch ? { ...g.params, ...paramsPatch } : g.params,
+                params: paramsPatch ? { ...base.params, ...paramsPatch } : base.params,
               },
             },
+            order: prev || s.order.includes(id) ? s.order : [...s.order, id],
           };
         }),
       updateParams: (ids, p) =>

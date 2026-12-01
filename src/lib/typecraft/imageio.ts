@@ -92,8 +92,8 @@ export function addCanvasesAsPages(items: { canvas: HTMLCanvasElement; name: str
 
 /** Perspective-corrects every uploaded page and slices each template cell into a glyph tile. */
 export function extractAllPages() {
-  const { charsetIds, extraChars, templateFormat, ingestTiles } = useProject.getState();
-  const layout = buildTemplateLayout(charsetIds, extraChars, templateFormat);
+  const { charsetIds, extraChars, templateFormat, customCharsets, ingestTiles } = useProject.getState();
+  const layout = buildTemplateLayout(charsetIds, extraChars, templateFormat, customCharsets);
   const tiles: Parameters<typeof ingestTiles>[0] = [];
   for (const p of useUploads.getState().pages) {
     const H = solveHomography(layout.spec.fiducials, p.corners);
@@ -119,8 +119,15 @@ export function tileToDataUrl(src: Uint8Array, size = TILE) {
   return c.toDataURL("image/png");
 }
 
-export function renderTemplateCanvas(page: number, charsetIds: string[], extraChars: string, ghost: boolean, format: TemplateFormat = "print") {
-  const layout = buildTemplateLayout(charsetIds, extraChars, format);
+export function renderTemplateCanvas(
+  page: number,
+  charsetIds: string[],
+  extraChars: string,
+  ghost: boolean,
+  format: TemplateFormat = "print",
+  customCharsets: { id: string; chars: string }[] = [],
+) {
+  const layout = buildTemplateLayout(charsetIds, extraChars, format, customCharsets);
   const c = document.createElement("canvas");
   c.width = layout.spec.pageW;
   c.height = layout.spec.pageH;

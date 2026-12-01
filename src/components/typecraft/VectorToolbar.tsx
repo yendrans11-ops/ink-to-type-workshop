@@ -1,13 +1,16 @@
 // Floating/docked toolbar for TypeCraft's Vector Bézier Suite in Glyph Studio.
 import {
   BoxSelect,
+  Combine,
   CornerDownRight,
   Eraser,
   FlipHorizontal,
   FlipVertical,
   Hand,
   Lasso,
+  Layers,
   Maximize,
+  Minimize2,
   Minus,
   MousePointer2,
   PenTool,
@@ -16,9 +19,12 @@ import {
   Redo2,
   RotateCcw,
   RotateCw,
+  Scissors,
+  Sparkles,
   Spline,
   Trash2,
   Undo2,
+  Wand2,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -27,6 +33,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { LASSO_THRESHOLD_MAX, LASSO_THRESHOLD_MIN, type CloseMode } from "@/lib/typecraft/lasso";
+import type { PathfinderOp } from "@/lib/typecraft/pathfinder";
 import { LAZY_RADIUS_MAX, LAZY_RADIUS_MIN } from "@/lib/typecraft/penSettings";
 import type { PointType, VectorTool } from "@/lib/typecraft/vectorEditor";
 import { cn } from "@/lib/utils";
@@ -48,6 +55,7 @@ const TOOLS: ToolDef[] = [
   { id: "pen", label: "Pen Tool", shortcut: "P", icon: PenTool },
   { id: "freeform", label: "Freeform Pen", shortcut: "F", icon: Pencil },
   { id: "curvature", label: "Curvature Pen", shortcut: "C", icon: Spline },
+  { id: "smooth", label: "Smooth Brush", shortcut: "S", icon: Wand2 },
   { id: "add-anchor", label: "Add Anchor (+)", shortcut: "+", icon: Plus },
   { id: "delete-anchor", label: "Delete Anchor (-)", shortcut: "-", icon: Minus },
   { id: "convert-point", label: "Convert Point", shortcut: "K", icon: CornerDownRight },
@@ -57,6 +65,8 @@ type Props = {
   tool: StudioTool;
   onTool: (t: StudioTool) => void;
   selectedCount: number;
+  hasClosedPaths: boolean;
+  hasMultipleClosedPaths: boolean;
   canUndo: boolean;
   canRedo: boolean;
   pencilOnly: boolean;
@@ -71,6 +81,11 @@ type Props = {
   onLazyEnabled: (b: boolean) => void;
   lazyRadius: number;
   onLazyRadius: (n: number) => void;
+  simplifyTolerance: number;
+  onSimplifyTolerance: (n: number) => void;
+  simplifyBadge: string | null;
+  onPathfinder: (op: PathfinderOp) => void;
+  onSimplify: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onConvertSelected: (type: PointType) => void;
@@ -85,6 +100,8 @@ export function VectorToolbar({
   tool,
   onTool,
   selectedCount,
+  hasClosedPaths,
+  hasMultipleClosedPaths,
   canUndo,
   canRedo,
   pencilOnly,
@@ -99,6 +116,11 @@ export function VectorToolbar({
   onLazyEnabled,
   lazyRadius,
   onLazyRadius,
+  simplifyTolerance,
+  onSimplifyTolerance,
+  simplifyBadge,
+  onPathfinder,
+  onSimplify,
   onUndo,
   onRedo,
   onConvertSelected,
@@ -234,6 +256,103 @@ export function VectorToolbar({
               <span className="w-10 font-mono tabular-nums text-muted-foreground">{lazyRadius} u</span>
             </div>
           )}
+        </div>
+      )}
+
+      {(tool !== "layout" || hasClosedPaths) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card/95 px-2.5 py-1.5 text-xs shadow-sm touch-none select-none [-webkit-user-select:none]">
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Pathfinder boolean operations">
+            <span className="font-mono text-[0.68rem] uppercase tracking-wider text-muted-foreground mr-1">Pathfinder</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-9 gap-1 px-2 text-xs"
+              disabled={!hasMultipleClosedPaths}
+              onClick={() => onPathfinder("unite")}
+              title="Unite / Union closed contours"
+            >
+              <Combine className="size-3.5" />
+              <span>Unite</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-9 gap-1 px-2 text-xs"
+              disabled={!hasMultipleClosedPaths}
+              onClick={() => onPathfinder("subtract")}
+              title="Minus Front / Subtract top closed path (counter holes)"
+            >
+              <Scissors className="size-3.5" />
+              <span>Minus Front</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-9 gap-1 px-2 text-xs"
+              disabled={!hasMultipleClosedPaths}
+              onClick={() => onPathfinder("intersect")}
+              title="Intersect overlapping closed paths"
+            >
+              <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden>
+                <rect x="2" y="2" width="8" height="8" rx="1" />
+                <rect x="6" y="6" width="8" height="8" rx="1" />
+                <rect x="6" y="6" width="4" height="4" fill="currentColor" stroke="none" />
+              </svg>
+              <span>Intersect</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-9 gap-1 px-2 text-xs"
+              disabled={!hasMultipleClosedPaths}
+              onClick={() => onPathfinder("exclude")}
+              title="Exclude / XOR closed paths"
+            >
+              <Layers className="size-3.5" />
+              <span>Exclude</span>
+            </Button>
+          </div>
+
+          <div className="mx-1 h-4 w-px bg-border hidden sm:block" aria-hidden />
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[0.68rem] uppercase tracking-wider text-muted-foreground">Simplify</span>
+            <Slider
+              value={[simplifyTolerance]}
+              min={1}
+              max={20}
+              step={1}
+              onValueChange={([v]) => v !== undefined && onSimplifyTolerance(v)}
+              className="w-24"
+              aria-label="Simplify tolerance"
+            />
+            <span className="w-8 font-mono tabular-nums text-muted-foreground">{simplifyTolerance} u</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-9 gap-1 px-2.5 text-xs"
+              disabled={!hasClosedPaths}
+              onClick={onSimplify}
+              title="Simplify nodes while keeping curve extrema (0°, 90°, 180°, 270°) and corners"
+            >
+              <Minimize2 className="size-3.5" />
+              <span>Simplify</span>
+            </Button>
+            {simplifyBadge && (
+              <span
+                className="inline-flex items-center gap-1 rounded-md border border-proof/30 bg-proof/10 px-2 py-0.5 font-mono text-[0.7rem] text-proof"
+                data-testid="simplify-hud"
+              >
+                <Sparkles className="size-3" />
+                {simplifyBadge}
+              </span>
+            )}
+          </div>
         </div>
       )}
 

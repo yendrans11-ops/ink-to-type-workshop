@@ -15,6 +15,7 @@ import { Route as DrawRouteImport } from './routes/draw'
 import { Route as ExportRouteImport } from './routes/export'
 import { Route as GalleryRouteImport } from './routes/gallery'
 import { Route as GridRouteImport } from './routes/grid'
+import { Route as PenRouteImport } from './routes/pen'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as StudioRouteImport } from './routes/studio'
 import { Route as TemplateRouteImport } from './routes/template'
@@ -50,6 +51,11 @@ const GridRoute = GridRouteImport.update({
   path: '/grid',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PenRoute = PenRouteImport.update({
+  id: '/pen',
+  path: '/pen',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ResetPasswordRoute = ResetPasswordRouteImport.update({
   id: '/reset-password',
   path: '/reset-password',
@@ -78,6 +84,7 @@ export interface FileRoutesByFullPath {
   '/export': typeof ExportRoute
   '/gallery': typeof GalleryRoute
   '/grid': typeof GridRoute
+  '/pen': typeof PenRoute
   '/reset-password': typeof ResetPasswordRoute
   '/studio': typeof StudioRoute
   '/template': typeof TemplateRoute
@@ -90,6 +97,7 @@ export interface FileRoutesByTo {
   '/export': typeof ExportRoute
   '/gallery': typeof GalleryRoute
   '/grid': typeof GridRoute
+  '/pen': typeof PenRoute
   '/reset-password': typeof ResetPasswordRoute
   '/studio': typeof StudioRoute
   '/template': typeof TemplateRoute
@@ -103,6 +111,7 @@ export interface FileRoutesById {
   '/export': typeof ExportRoute
   '/gallery': typeof GalleryRoute
   '/grid': typeof GridRoute
+  '/pen': typeof PenRoute
   '/reset-password': typeof ResetPasswordRoute
   '/studio': typeof StudioRoute
   '/template': typeof TemplateRoute
@@ -117,6 +126,7 @@ export interface FileRouteTypes {
     | '/export'
     | '/gallery'
     | '/grid'
+    | '/pen'
     | '/reset-password'
     | '/studio'
     | '/template'
@@ -129,6 +139,7 @@ export interface FileRouteTypes {
     | '/export'
     | '/gallery'
     | '/grid'
+    | '/pen'
     | '/reset-password'
     | '/studio'
     | '/template'
@@ -141,6 +152,7 @@ export interface FileRouteTypes {
     | '/export'
     | '/gallery'
     | '/grid'
+    | '/pen'
     | '/reset-password'
     | '/studio'
     | '/template'
@@ -154,6 +166,7 @@ export interface RootRouteChildren {
   ExportRoute: typeof ExportRoute
   GalleryRoute: typeof GalleryRoute
   GridRoute: typeof GridRoute
+  PenRoute: typeof PenRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   StudioRoute: typeof StudioRoute
   TemplateRoute: typeof TemplateRoute
@@ -204,6 +217,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof GridRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/pen': {
+      id: '/pen'
+      path: '/pen'
+      fullPath: '/pen'
+      preLoaderRoute: typeof PenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/reset-password': {
       id: '/reset-password'
       path: '/reset-password'
@@ -242,6 +262,7 @@ const rootRouteChildren: RootRouteChildren = {
   ExportRoute: ExportRoute,
   GalleryRoute: GalleryRoute,
   GridRoute: GridRoute,
+  PenRoute: PenRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   StudioRoute: StudioRoute,
   TemplateRoute: TemplateRoute,

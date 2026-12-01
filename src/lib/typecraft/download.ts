@@ -11,7 +11,7 @@ export function prepareDownload(project: ProjectData, full: boolean) {
   const split = splitForExport(project, full);
   const check = full ? preflightProject(split.project) : runPreflight({
     glyphs: split.project.order.flatMap((id) => split.project.glyphs[id] ? [split.project.glyphs[id]] : []),
-    expected: buildTemplateLayout(project.charsetIds, project.extraChars).slots.map((s) => s.cp).filter(isFreeCp),
+    expected: buildTemplateLayout(project.charsetIds, project.extraChars, project.templateFormat, project.customCharsets).slots.map((s) => s.cp).filter(isFreeCp),
     meta: project.meta,
     metrics: project.metrics,
   });

@@ -1,4 +1,5 @@
 // Optimized SVG vector overlay for GlyphCanvas: renders anchors, Bézier handles, selection box, lasso, and Pen previews.
+import { TransformBox } from "@/components/typecraft/TransformBox";
 import type { BBox, P } from "@/lib/typecraft/contours";
 import { resolveLasso, type CloseMode } from "@/lib/typecraft/lasso";
 import type { LazyTetherState } from "@/lib/typecraft/lazyTether";
@@ -15,6 +16,8 @@ type Props = {
   showNodes: boolean;
   showLivePaths: boolean;
   marquee: BBox | null;
+  transformBBox?: BBox | null;
+  smoothCursor?: { pt: P; radius: number } | null;
   lasso: P[];
   lassoFillPts: P[];
   lassoCloseMode?: CloseMode;
@@ -26,6 +29,7 @@ type Props = {
   penPreviewHandle: { x: number; y: number } | null;
   hoverSeg: SegmentHit | null;
   canCloseActive: boolean;
+  penHoverCue?: "close" | "connect" | null;
 };
 
 export function VectorOverlay({
@@ -39,6 +43,8 @@ export function VectorOverlay({
   showNodes,
   showLivePaths,
   marquee,
+  transformBBox = null,
+  smoothCursor = null,
   lasso,
   lassoFillPts,
   lassoCloseMode = "always",
@@ -50,6 +56,7 @@ export function VectorOverlay({
   penPreviewHandle,
   hoverSeg,
   canCloseActive,
+  penHoverCue = null,
 }: Props) {
   if (!width || !height) return null;
 
@@ -216,6 +223,24 @@ export function VectorOverlay({
           }),
         )}
 
+      {/* Pen cursor cues: Close Path (○), Resume / Connect Endpoint (/), or precision crosshair */}
+      {cursorFont && (
+        <g transform={`translate(${fx(cursorFont[0])}, ${fy(cursorFont[1])})`}>
+          {penHoverCue === "close" && (
+            <g data-testid="pen-cue-close" transform="translate(13, -13)">
+              <rect x={-7} y={-7} width={14} height={14} rx={3} className="fill-card/90 stroke-proof" strokeWidth={1.25} />
+              <circle cx={0} cy={0} r={3.5} fill="none" className="stroke-proof" strokeWidth={1.6} />
+            </g>
+          )}
+          {penHoverCue === "connect" && (
+            <g data-testid="pen-cue-connect" transform="translate(13, -13)">
+              <rect x={-7} y={-7} width={14} height={14} rx={3} className="fill-card/90 stroke-proof" strokeWidth={1.25} />
+              <line x1={-3.5} y1={3.5} x2={3.5} y2={-3.5} className="stroke-proof" strokeWidth={1.75} strokeLinecap="round" />
+            </g>
+          )}
+        </g>
+      )}
+
       {/* Highlight close ring when dragging out handles on the starting node */}
       {firstActiveNode && canCloseActive && (
         <circle
@@ -254,6 +279,30 @@ export function VectorOverlay({
           strokeWidth={1.5}
           strokeDasharray="5 4"
         />
+      )}
+
+      {/* Transform bounding box (8 handles + rotation corners + UPM dims) */}
+      {transformBBox && <TransformBox bbox={transformBBox} fx={fx} fy={fy} />}
+
+      {/* Smooth wand brush ring */}
+      {smoothCursor && (
+        <g>
+          <circle
+            cx={fx(smoothCursor.pt[0])}
+            cy={fy(smoothCursor.pt[1])}
+            r={Math.max(6, smoothCursor.radius * k)}
+            fill="none"
+            className="stroke-proof/75"
+            strokeWidth={1.5}
+            strokeDasharray="4 3"
+          />
+          <circle
+            cx={fx(smoothCursor.pt[0])}
+            cy={fy(smoothCursor.pt[1])}
+            r={2.5}
+            className="fill-proof"
+          />
+        </g>
       )}
 
       {/* Freeform Lasso selection polygon */}

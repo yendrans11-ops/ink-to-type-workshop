@@ -32,7 +32,8 @@ export type VectorTool =
   | "curvature"
   | "add-anchor"
   | "delete-anchor"
-  | "convert-point";
+  | "convert-point"
+  | "smooth";
 
 export type NodeHit = {
   pathId: string;
@@ -346,9 +347,16 @@ export function moveNodeHandle(
 
 // ---------- Hit Testing ----------
 
-export function hitTestNodeOrHandle(paths: VectorPath[], pt: P, tolerance: number): NodeHit | null {
+export function hitTestNodeOrHandle(
+  paths: VectorPath[],
+  pt: P,
+  tolerance: number,
+  opts?: { activePathId?: string | null; includeAllHandles?: boolean },
+): NodeHit | null {
   let bestHandle: NodeHit | null = null;
   let bestNode: NodeHit | null = null;
+  const includeAll = opts?.includeAllHandles ?? false;
+  const activeId = opts?.activePathId ?? null;
 
   for (const p of paths) {
     for (const n of p.nodes) {
@@ -356,7 +364,7 @@ export function hitTestNodeOrHandle(paths: VectorPath[], pt: P, tolerance: numbe
       if (nd <= tolerance && (!bestNode || nd < bestNode.dist)) {
         bestNode = { pathId: p.id, nodeId: n.id, kind: "node", dist: nd };
       }
-      if (n.isSelected) {
+      if (n.isSelected || includeAll || (activeId !== null && p.id === activeId)) {
         if (n.inHandle) {
           const d = Math.hypot(pt[0] - n.inHandle.x, pt[1] - n.inHandle.y);
           if (d <= tolerance && (!bestHandle || d < bestHandle.dist)) {
@@ -748,4 +756,79 @@ export function lassoPointsToVectorPath(
     }
   }
   return path;
+}
+
+/**
+ * Applies weighted moving-average smoothing (0.25*prev + 0.5*cur + 0.25*next) and tangent
+ * collinearization to nodes within `radius` of any point in `brushPts`.
+ * Preserves sharp corner anchors and vertical/horizontal glyph extrema (baseline/cap bounds).
+ */
+export function smoothVectorPathsAlongBrush(
+  paths: VectorPath[],
+  brushPts: readonly P[],
+  radius: number,
+): VectorPath[] {
+  if (brushPts.length === 0 || radius <= 0) return paths;
+  let changed = false;
+
+  const nextPaths = paths.map((path) => {
+    const count = path.nodes.length;
+    if (count < 3) return path;
+
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const n of path.nodes) {
+      if (n.y < minY) minY = n.y;
+      if (n.y > maxY) maxY = n.y;
+    }
+
+    const updatedFlags = new Array<boolean>(count).fill(false);
+    const smoothedNodes: VectorNode[] = path.nodes.map((node, i) => {
+      if (!path.closed && (i === 0 || i === count - 1)) return node;
+      if (node.type === "corner") return node;
+
+      let near = false;
+      for (const bp of brushPts) {
+        if (Math.hypot(node.x - bp[0], node.y - bp[1]) <= radius) {
+          near = true;
+          break;
+        }
+      }
+      if (!near) return node;
+
+      // Preserve path baseline and cap height extrema so glyph vertical metrics don't drift.
+      const isVerticalExtremum = Math.abs(node.y - minY) < 0.5 || Math.abs(node.y - maxY) < 0.5;
+      if (isVerticalExtremum) return node;
+
+      const prev = path.nodes[(i - 1 + count) % count]!;
+      const next = path.nodes[(i + 1) % count]!;
+      const sx = 0.25 * prev.x + 0.5 * node.x + 0.25 * next.x;
+      const sy = 0.25 * prev.y + 0.5 * node.y + 0.25 * next.y;
+      updatedFlags[i] = true;
+      changed = true;
+      return {
+        ...node,
+        x: sx,
+        y: sy,
+        type: "smooth",
+      };
+    });
+
+    if (!updatedFlags.some(Boolean)) return path;
+
+    // Collinearize tangents on the touched nodes while leaving untouched nodes' handles intact.
+    const refitted = computeCurvatureHandles(smoothedNodes, path.closed, 0.32);
+    const mergedNodes = smoothedNodes.map((n, i) => {
+      if (!updatedFlags[i]) return n;
+      const r = refitted[i]!;
+      return {
+        ...n,
+        ...(r.inHandle ? { inHandle: r.inHandle } : {}),
+        ...(r.outHandle ? { outHandle: r.outHandle } : {}),
+      };
+    });
+    return { ...path, nodes: mergedNodes };
+  });
+
+  return changed ? nextPaths : paths;
 }

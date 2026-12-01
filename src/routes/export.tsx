@@ -43,6 +43,7 @@ function ExportPage() {
   const metrics = useProject((s) => s.metrics);
   const setMeta = useProject((s) => s.setMeta);
   const charsetIds = useProject((s) => s.charsetIds);
+  const customCharsets = useProject((s) => s.customCharsets);
   const extraChars = useProject((s) => s.extraChars);
   const [previewWeight, setPreviewWeight] = useState<FontWeightVariant>("regular");
   const [caltEnabled, setCaltEnabled] = useState(true);
@@ -54,11 +55,11 @@ function ExportPage() {
     () =>
       runPreflight({
         glyphs: order.map((id) => glyphs[id]).filter((g): g is GlyphRecord => !!g),
-        expected: buildTemplateLayout(charsetIds, extraChars).slots.map((s) => s.cp),
+        expected: buildTemplateLayout(charsetIds, extraChars, "print", customCharsets).slots.map((s) => s.cp),
         meta,
         metrics,
       }),
-    [order, glyphs, charsetIds, extraChars, meta, metrics],
+    [order, glyphs, charsetIds, customCharsets, extraChars, meta, metrics],
   );
   const syllables = useMemo(() => {
     const drawn = new Set(Object.values(glyphs).filter((g) => g.traced?.length && !g.empty).map((g) => g.unicode));

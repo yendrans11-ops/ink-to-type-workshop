@@ -20,7 +20,7 @@ export function compileProject(p: ProjectData) {
 export function preflightProject(p: ProjectData) {
   return runPreflight({
     glyphs: sourcesOf(p),
-    expected: buildTemplateLayout(p.charsetIds, p.extraChars).slots.map((s) => s.cp),
+    expected: buildTemplateLayout(p.charsetIds, p.extraChars, p.templateFormat, p.customCharsets).slots.map((s) => s.cp),
     meta: p.meta,
     metrics: p.metrics,
   });

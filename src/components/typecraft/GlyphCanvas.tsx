@@ -17,22 +17,28 @@ import {
   convertNodeType,
   deleteNode,
   fitFreeformPointsToVectorPath,
+  getSelectedNodes,
   hitTestNodeOrHandle,
   hitTestSegment,
   lassoPointsToVectorPath,
   moveNodeHandle,
   nextVectorId,
+  selectedBBox,
   selectNode,
   selectNodesInBox,
   selectNodesInLasso,
   setNodeSymmetricHandles,
+  smoothVectorPathsAlongBrush,
   splitSegmentAt,
+  transformSelectedNodes,
   translateSelectedNodes,
   vectorPathsToContours,
   type SegmentHit,
+  type VectorNode,
   type VectorPath,
 } from "@/lib/typecraft/vectorEditor";
 import { Button } from "@/components/ui/button";
+import { hitTestTransformBox, transformCursorForHit } from "./TransformBox";
 import { VectorOverlay } from "./VectorOverlay";
 import type { StudioTool } from "./VectorToolbar";
 
@@ -48,12 +54,15 @@ type LayoutDrag =
 type VectorDrag =
   | { kind: "move-nodes"; startFont: P; basePaths: VectorPath[]; moved: boolean }
   | { kind: "move-handle"; pathId: string; nodeId: string; which: "inHandle" | "outHandle"; breakTangent: boolean; basePaths: VectorPath[]; moved: boolean }
+  | { kind: "transform-scale"; startFont: P; basePaths: VectorPath[]; pivot: P; lockX: boolean; lockY: boolean; moved: boolean }
+  | { kind: "transform-rotate"; basePaths: VectorPath[]; pivot: P; startAngle: number; moved: boolean }
   | { kind: "marquee"; startFont: P; endFont: P; additive: boolean }
   | { kind: "lasso"; pts: P[]; additive: boolean }
   | { kind: "lasso-fill"; pts: P[]; sample: PencilSample | null; tether: LazyTetherState | null; rect: DOMRect; erase: boolean }
   | { kind: "pen-drag"; pathId: string; nodeId: string; anchor: P; closing: boolean; moved: boolean }
   | { kind: "curvature-drag"; pathId: string; nodeId: string; startFont: P; basePaths: VectorPath[]; moved: boolean }
   | { kind: "freeform"; pts: P[]; sample: PencilSample | null; tether: LazyTetherState | null; rect: DOMRect }
+  | { kind: "smooth"; lastFont: P; radius: number; moved: boolean }
   | { kind: "convert-drag"; pathId: string; nodeId: string; anchor: P; basePaths: VectorPath[]; moved: boolean };
 
 const METRIC_LINES: { key: MetricKey; label: string }[] = [
@@ -153,6 +162,7 @@ export function GlyphCanvas({
   const [freeformPts, setFreeformPts] = useState<P[]>([]);
   const [tetherView, setTetherView] = useState<LazyTetherState | null>(null);
   const [cursorFont, setCursorFont] = useState<P | null>(null);
+  const [smoothCursor, setSmoothCursor] = useState<{ pt: P; radius: number } | null>(null);
   const [penPreviewHandle, setPenPreviewHandle] = useState<{ x: number; y: number } | null>(null);
   const [hoverSeg, setHoverSeg] = useState<SegmentHit | null>(null);
   const [isDraggingVector, setIsDraggingVector] = useState(false);
@@ -191,6 +201,7 @@ export function GlyphCanvas({
   useEffect(() => {
     setHoverSeg(null);
     setCursorFont(null);
+    setSmoothCursor(null);
     setPenPreviewHandle(null);
     setMarquee(null);
     setLasso([]);
@@ -416,6 +427,7 @@ export function GlyphCanvas({
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === "mouse") e.preventDefault();
     const canvas = canvasRef.current!;
     const rect = canvas.getBoundingClientRect();
     const p = localFromRect(e.clientX, e.clientY, rect);
@@ -464,6 +476,30 @@ export function GlyphCanvas({
     const curActiveId = latest.current.activePathId;
 
     if (curTool === "select") {
+      const selNodes = getSelectedNodes(curPaths);
+      const selBB = selNodes.length >= 2 ? selectedBBox(curPaths) : null;
+      if (selBB) {
+        const thit = hitTestTransformBox(p.x, p.y, selBB, fx, fy);
+        if (thit) {
+          if (thit.kind === "scale") {
+            vectorDrag.current = {
+              id: e.pointerId,
+              type: e.pointerType,
+              rect,
+              d: { kind: "transform-scale", startFont: fontPt, basePaths: curPaths, pivot: thit.pivot, lockX: thit.lockX, lockY: thit.lockY, moved: false },
+            };
+          } else {
+            vectorDrag.current = {
+              id: e.pointerId,
+              type: e.pointerType,
+              rect,
+              d: { kind: "transform-rotate", basePaths: curPaths, pivot: thit.pivot, startAngle: Math.atan2(fontPt[1] - thit.pivot[1], fontPt[0] - thit.pivot[0]), moved: false },
+            };
+          }
+          setIsDraggingVector(true);
+          return;
+        }
+      }
       const hit = hitTestNodeOrHandle(curPaths, fontPt, hitTol);
       if (hit) {
         if (hit.kind === "inHandle" || hit.kind === "outHandle") {
@@ -554,23 +590,141 @@ export function GlyphCanvas({
       return;
     }
 
+    if (curTool === "smooth") {
+      const smoothRadius = Math.max(24, 34 / k());
+      const next = smoothVectorPathsAlongBrush(curPaths, [fontPt], smoothRadius);
+      if (next !== curPaths) onPathsChange(next);
+      vectorDrag.current = {
+        id: e.pointerId,
+        type: e.pointerType,
+        rect,
+        d: { kind: "smooth", lastFont: fontPt, radius: smoothRadius, moved: next !== curPaths },
+      };
+      setSmoothCursor({ pt: fontPt, radius: smoothRadius });
+      setIsDraggingVector(true);
+      return;
+    }
+
     if (curTool === "pen") {
-      const activePath = curActiveId ? curPaths.find((cp) => cp.id === curActiveId && !cp.closed) : null;
-      if (activePath && activePath.nodes.length >= 3) {
-        const first = activePath.nodes[0]!;
-        if (Math.hypot(fontPt[0] - first.x, fontPt[1] - first.y) <= hitTol) {
-          const closedPaths = curPaths.map((cp) => (cp.id === activePath.id ? { ...cp, closed: true } : cp));
-          onPathsChange(closedPaths);
+      if (e.pointerType === "mouse" || e.pointerType === "pen") e.preventDefault();
+      // Holding Ctrl/Cmd inside Pen tool temporarily switches to Direct Selection while preserving the active path.
+      if (e.ctrlKey || e.metaKey) {
+        const hit = hitTestNodeOrHandle(curPaths, fontPt, hitTol, { activePathId: curActiveId, includeAllHandles: true });
+        if (!hit) return;
+        if (hit.kind === "inHandle" || hit.kind === "outHandle") {
           vectorDrag.current = {
             id: e.pointerId,
             type: e.pointerType,
             rect,
-            d: { kind: "pen-drag", pathId: activePath.id, nodeId: first.id, anchor: [first.x, first.y], closing: true, moved: false },
+            d: { kind: "move-handle", pathId: hit.pathId, nodeId: hit.nodeId, which: hit.kind, breakTangent: e.altKey, basePaths: curPaths, moved: false },
+          };
+          setIsDraggingVector(true);
+          return;
+        }
+        const targetNode = curPaths.find((cp) => cp.id === hit.pathId)?.nodes.find((cn) => cn.id === hit.nodeId);
+        const nextPaths = targetNode?.isSelected && !e.shiftKey ? curPaths : selectNode(curPaths, hit.pathId, hit.nodeId, e.shiftKey);
+        if (nextPaths !== curPaths) onPathsChange(nextPaths);
+        vectorDrag.current = {
+          id: e.pointerId,
+          type: e.pointerType,
+          rect,
+          d: { kind: "move-nodes", startFont: fontPt, basePaths: nextPaths, moved: false },
+        };
+        setIsDraggingVector(true);
+        return;
+      }
+
+      const penHitTol = 16 / k();
+      const activePath = curActiveId ? curPaths.find((cp) => cp.id === curActiveId && !cp.closed) : null;
+      const reverseNodes = (nodes: VectorNode[]): VectorNode[] =>
+        [...nodes].reverse().map((n) => ({
+          id: n.id,
+          x: n.x,
+          y: n.y,
+          type: n.type,
+          ...(n.isSelected !== undefined ? { isSelected: n.isSelected } : {}),
+          ...(n.outHandle ? { inHandle: n.outHandle } : {}),
+          ...(n.inHandle ? { outHandle: n.inHandle } : {}),
+        }));
+
+      // CASE 1: An active open path is already being drawn
+      if (activePath && activePath.nodes.length >= 1) {
+        const first = activePath.nodes[0]!;
+
+        // A. Close Path: clicked near active path's first node (requires at least 2 nodes)
+        if (activePath.nodes.length >= 2 && Math.hypot(fontPt[0] - first.x, fontPt[1] - first.y) <= penHitTol) {
+          const closedPaths = curPaths.map((cp) => (cp.id === activePath.id ? { ...cp, closed: true } : cp));
+          onActivePathId(null);
+          onPathsChange(closedPaths, vectorPathsToContours(closedPaths));
+          return;
+        }
+
+        // B. Join Paths: clicked near an endpoint of ANOTHER open path
+        for (const other of curPaths) {
+          if (other.id === activePath.id || other.closed || other.nodes.length === 0) continue;
+          const otherFirst = other.nodes[0]!;
+          const otherLast = other.nodes[other.nodes.length - 1]!;
+
+          if (Math.hypot(fontPt[0] - otherFirst.x, fontPt[1] - otherFirst.y) <= penHitTol) {
+            const mergedNodes = [...activePath.nodes, ...other.nodes];
+            const nextPaths = curPaths
+              .filter((cp) => cp.id !== other.id)
+              .map((cp) => (cp.id === activePath.id ? { ...cp, nodes: mergedNodes } : cp));
+            onPathsChange(nextPaths, vectorPathsToContours(nextPaths));
+            return;
+          }
+
+          if (Math.hypot(fontPt[0] - otherLast.x, fontPt[1] - otherLast.y) <= penHitTol) {
+            const reversedOther = reverseNodes(other.nodes);
+            const mergedNodes = [...activePath.nodes, ...reversedOther];
+            const nextPaths = curPaths
+              .filter((cp) => cp.id !== other.id)
+              .map((cp) => (cp.id === activePath.id ? { ...cp, nodes: mergedNodes } : cp));
+            onPathsChange(nextPaths, vectorPathsToContours(nextPaths));
+            return;
+          }
+        }
+      }
+
+      // CASE 2: No active path -> resume drawing from any existing open path endpoint (or adjust active tail handle)
+      const resumeCandidates = activePath ? [activePath] : curPaths.filter((p) => !p.closed && p.nodes.length > 0);
+      for (const p of resumeCandidates) {
+        if (p.closed || p.nodes.length === 0) continue;
+        const first = p.nodes[0]!;
+        const last = p.nodes[p.nodes.length - 1]!;
+
+        // A. Clicked last node (tail) -> resume forward and allow immediate outHandle drag
+        if (Math.hypot(fontPt[0] - last.x, fontPt[1] - last.y) <= penHitTol) {
+          onActivePathId(p.id);
+          vectorDrag.current = {
+            id: e.pointerId,
+            type: e.pointerType,
+            rect,
+            d: { kind: "pen-drag", pathId: p.id, nodeId: last.id, anchor: [last.x, last.y], closing: false, moved: false },
+          };
+          setIsDraggingVector(true);
+          return;
+        }
+
+        // B. Clicked first node (head) of an idle open path -> reverse path order so head becomes new tail
+        if (!activePath && Math.hypot(fontPt[0] - first.x, fontPt[1] - first.y) <= penHitTol) {
+          const reversed = reverseNodes(p.nodes);
+          const nextPaths = curPaths.map((cp) => (cp.id === p.id ? { ...cp, nodes: reversed } : cp));
+          const newTail = reversed[reversed.length - 1]!;
+          onPathsChange(nextPaths);
+          onActivePathId(p.id);
+          vectorDrag.current = {
+            id: e.pointerId,
+            type: e.pointerType,
+            rect,
+            d: { kind: "pen-drag", pathId: p.id, nodeId: newTail.id, anchor: [newTail.x, newTail.y], closing: false, moved: false },
           };
           setIsDraggingVector(true);
           return;
         }
       }
+
+      // CASE 3: Standard Pen node creation / append
       const newNodeId = nextVectorId("pn");
       const base = clearSelection(curPaths);
       let pathId = activePath?.id;
@@ -749,7 +903,17 @@ export function GlyphCanvas({
         canvas.style.cursor = d === "pan" ? "grab" : d === "glyph" ? "move" : d === "lsb" || d === "rsb" ? "ew-resize" : "ns-resize";
         return;
       }
-      canvas.style.cursor = curTool === "select" ? "default" : "crosshair";
+      if (curTool === "select") {
+        const selNodes = getSelectedNodes(latest.current.paths);
+        const selBB = selNodes.length >= 2 ? selectedBBox(latest.current.paths) : null;
+        const thit = selBB ? hitTestTransformBox(p.x, p.y, selBB, fx, fy) : null;
+        canvas.style.cursor = transformCursorForHit(thit) ?? "default";
+      } else if (curTool === "smooth") {
+        canvas.style.cursor = "crosshair";
+        setSmoothCursor({ pt: fontPt, radius: Math.max(24, 34 / k()) });
+      } else {
+        canvas.style.cursor = "crosshair";
+      }
       if (curTool === "pen" || curTool === "curvature") {
         setCursorFont(fontPt);
       } else if (curTool === "add-anchor") {
@@ -779,6 +943,37 @@ export function GlyphCanvas({
       onPathsChange(
         moveNodeHandle(latest.current.paths, d.pathId, d.nodeId, d.which, { x: fontPt[0], y: fontPt[1] }, { breakTangent: d.breakTangent || e.altKey }),
       );
+      return;
+    }
+
+    if (d.kind === "transform-scale") {
+      const sDx = d.startFont[0] - d.pivot[0];
+      const sDy = d.startFont[1] - d.pivot[1];
+      const dx = fontPt[0] - d.pivot[0];
+      const dy = fontPt[1] - d.pivot[1];
+      const clampFactor = (v: number) => (Math.abs(v) < 0.05 ? (v < 0 ? -0.05 : 0.05) : v);
+      let sx = !d.lockX && Math.abs(sDx) > 1 ? clampFactor(dx / sDx) : 1;
+      let sy = !d.lockY && Math.abs(sDy) > 1 ? clampFactor(dy / sDy) : 1;
+      if (e.shiftKey && !d.lockX && !d.lockY) {
+        const uni = Math.abs(Math.abs(sx) - 1) >= Math.abs(Math.abs(sy) - 1) ? Math.abs(sx) : Math.abs(sy);
+        sx = Math.sign(sx || 1) * uni;
+        sy = Math.sign(sy || 1) * uni;
+      }
+      if (Math.hypot(fontPt[0] - d.startFont[0], fontPt[1] - d.startFont[1]) * k() > 2) d.moved = true;
+      if (d.moved) {
+        onPathsChange(transformSelectedNodes(d.basePaths, { scaleX: sx, scaleY: sy, pivot: d.pivot }));
+      }
+      return;
+    }
+
+    if (d.kind === "transform-rotate") {
+      const curAngle = Math.atan2(fontPt[1] - d.pivot[1], fontPt[0] - d.pivot[0]);
+      let deg = ((curAngle - d.startAngle) * 180) / Math.PI;
+      if (e.shiftKey) deg = Math.round(deg / 15) * 15;
+      if (Math.abs(deg) > 0.2) d.moved = true;
+      if (d.moved) {
+        onPathsChange(transformSelectedNodes(d.basePaths, { rotateDeg: deg, pivot: d.pivot }));
+      }
       return;
     }
 
@@ -834,13 +1029,44 @@ export function GlyphCanvas({
     }
 
     if (d.kind === "pen-drag") {
-      const distPx = Math.hypot(fontPt[0] - d.anchor[0], fontPt[1] - d.anchor[1]) * k();
-      if (distPx > 4) d.moved = true;
+      let dx = fontPt[0] - d.anchor[0];
+      let dy = fontPt[1] - d.anchor[1];
+      const distFont = Math.hypot(dx, dy);
+      if (!d.moved && distFont > 2 / k()) d.moved = true;
       if (d.moved) {
-        const h = { x: fontPt[0], y: fontPt[1] };
+        if (e.shiftKey && distFont > 0) {
+          const snapRad = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+          dx = Math.cos(snapRad) * distFont;
+          dy = Math.sin(snapRad) * distFont;
+        }
+        const h = { x: d.anchor[0] + dx, y: d.anchor[1] + dy };
         setPenPreviewHandle(h);
-        onPathsChange(setNodeSymmetricHandles(latest.current.paths, d.pathId, d.nodeId, h, "symmetric"));
+        if (e.altKey) {
+          onPathsChange(moveNodeHandle(latest.current.paths, d.pathId, d.nodeId, "outHandle", h, { breakTangent: true }));
+        } else {
+          onPathsChange(setNodeSymmetricHandles(latest.current.paths, d.pathId, d.nodeId, h, "smooth"));
+        }
       }
+      return;
+    }
+
+    if (d.kind === "smooth") {
+      setSmoothCursor({ pt: fontPt, radius: d.radius });
+      const dx = fontPt[0] - d.lastFont[0];
+      const dy = fontPt[1] - d.lastFont[1];
+      const dist = Math.hypot(dx, dy);
+      const steps = Math.max(1, Math.ceil(dist / Math.max(4, d.radius * 0.4)));
+      const samples: P[] = [];
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        samples.push([d.lastFont[0] + dx * t, d.lastFont[1] + dy * t]);
+      }
+      const next = smoothVectorPathsAlongBrush(latest.current.paths, samples, d.radius);
+      if (next !== latest.current.paths) {
+        d.moved = true;
+        onPathsChange(next);
+      }
+      d.lastFont = fontPt;
       return;
     }
 
@@ -898,7 +1124,7 @@ export function GlyphCanvas({
     const curPaths = latest.current.paths;
     setTetherView(null);
 
-    if (d.kind === "move-nodes" || d.kind === "move-handle") {
+    if (d.kind === "move-nodes" || d.kind === "move-handle" || d.kind === "transform-scale" || d.kind === "transform-rotate" || d.kind === "smooth") {
       if (d.moved) onPathsChange(curPaths, vectorPathsToContours(curPaths));
       return;
     }
@@ -957,8 +1183,8 @@ export function GlyphCanvas({
       setPenPreviewHandle(null);
       if (d.closing) {
         onActivePathId(null);
-        onPathsChange(curPaths, vectorPathsToContours(curPaths));
       }
+      onPathsChange(curPaths, vectorPathsToContours(curPaths));
       return;
     }
 
@@ -995,8 +1221,31 @@ export function GlyphCanvas({
   };
 
   const activePath = activePathId ? paths.find((p) => p.id === activePathId && !p.closed) : null;
-  const firstActive = activePath && activePath.nodes.length >= 3 ? activePath.nodes[0]! : null;
-  const canCloseActive = Boolean(firstActive && cursorFont && Math.hypot(cursorFont[0] - firstActive.x, cursorFont[1] - firstActive.y) <= 14 / k());
+  const firstActive = activePath && activePath.nodes.length >= 2 ? activePath.nodes[0]! : null;
+  const penHitFont = 16 / k();
+  const canCloseActive = Boolean(firstActive && cursorFont && Math.hypot(cursorFont[0] - firstActive.x, cursorFont[1] - firstActive.y) <= penHitFont);
+  let penHoverCue: "close" | "connect" | null = null;
+  if (tool === "pen" && !isDraggingVector && cursorFont) {
+    if (canCloseActive) {
+      penHoverCue = "close";
+    } else {
+      for (const p of paths) {
+        if (p.closed || p.nodes.length === 0) continue;
+        if (activePath && p.id === activePath.id) continue;
+        const pFirst = p.nodes[0]!;
+        const pLast = p.nodes[p.nodes.length - 1]!;
+        if (
+          Math.hypot(cursorFont[0] - pFirst.x, cursorFont[1] - pFirst.y) <= penHitFont ||
+          Math.hypot(cursorFont[0] - pLast.x, cursorFont[1] - pLast.y) <= penHitFont
+        ) {
+          penHoverCue = "connect";
+          break;
+        }
+      }
+    }
+  }
+  const selectedNodes = getSelectedNodes(paths);
+  const transformBBox = tool === "select" && selectedNodes.length >= 2 ? selectedBBox(paths) : null;
 
   return (
     <div
@@ -1011,7 +1260,7 @@ export function GlyphCanvas({
         onPointerMove={onPointerMove}
         onPointerUp={(e) => finishPointer(e, false)}
         onPointerCancel={(e) => finishPointer(e, true)}
-        onPointerLeave={() => { setCursorFont(null); setHoverSeg(null); }}
+        onPointerLeave={() => { setCursorFont(null); setHoverSeg(null); setSmoothCursor(null); }}
         onWheel={(e) => zoomBy(Math.exp(-e.deltaY * 0.0015))}
         onDoubleClick={() => {
           if (tool === "layout") { view.current.zoom = 1; fitCenter(); redraw(); }
@@ -1030,6 +1279,8 @@ export function GlyphCanvas({
         showNodes={showNodes || tool !== "layout"}
         showLivePaths={isDraggingVector || Boolean(activePath) || tool !== "layout"}
         marquee={marquee}
+        transformBBox={transformBBox}
+        smoothCursor={tool === "smooth" ? smoothCursor : null}
         lasso={lasso}
         lassoFillPts={lassoFillPts}
         lassoCloseMode={lassoCloseMode}
@@ -1041,6 +1292,7 @@ export function GlyphCanvas({
         penPreviewHandle={penPreviewHandle}
         hoverSeg={tool === "add-anchor" ? hoverSeg : null}
         canCloseActive={canCloseActive}
+        penHoverCue={penHoverCue}
       />
       <div className="absolute right-3 top-3 flex flex-col gap-1.5">
         <Button variant="sheet" size="icon" className="touch-none select-none [-webkit-user-select:none]" onClick={() => zoomBy(1.25)} aria-label="Zoom in"><ZoomIn /></Button>

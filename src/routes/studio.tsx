@@ -18,6 +18,8 @@ import { countNodes, type Contour } from "@/lib/typecraft/contours";
 import { formatCodepoint, parseCodepointInput } from "@/lib/typecraft/charsets";
 import { charText, isTamilCp } from "@/lib/typecraft/tamil";
 import { layoutGlyph, unlayoutContours, type GlyphParams } from "@/lib/typecraft/layout";
+import { applyPathfinder, type PathfinderOp } from "@/lib/typecraft/pathfinder";
+import { simplifyVectorPaths } from "@/lib/typecraft/simplify";
 import { targetIds, useProject } from "@/lib/typecraft/store";
 import { usePenSettings } from "@/lib/typecraft/penSettings";
 import { debounced, retraceAll, retraceGlyph } from "@/lib/typecraft/tracer";
@@ -94,6 +96,8 @@ function StudioPage() {
   const [paths, setPaths] = useState<VectorPath[]>([]);
   const [activePathId, setActivePathId] = useState<string | null>(null);
   const [history, setHistory] = useState<{ past: VectorPath[][]; future: VectorPath[][] }>({ past: [], future: [] });
+  const [simplifyTolerance, setSimplifyTolerance] = useState(6);
+  const [simplifyBadge, setSimplifyBadge] = useState<string | null>(null);
   const committedPathsRef = useRef<VectorPath[]>([]);
   const skipNextSyncRef = useRef(false);
   const lastGlyphIdRef = useRef<string | null>(null);
@@ -121,6 +125,7 @@ function StudioPage() {
       setPaths(initial);
       committedPathsRef.current = initial;
       setActivePathId(null);
+      setSimplifyBadge(null);
       setHistory({ past: [], future: [] });
       return;
     }
@@ -177,7 +182,7 @@ function StudioPage() {
       if (!prev) return h;
       const cur = committedPathsRef.current;
       setPaths(prev);
-      setActivePathId(null);
+      setActivePathId(prev.find((p) => !p.closed && p.nodes.length > 0)?.id ?? null);
       commitVectorState(prev, false);
       return { past: h.past.slice(0, -1), future: [cur, ...h.future] };
     });
@@ -189,7 +194,7 @@ function StudioPage() {
       if (!next) return h;
       const cur = committedPathsRef.current;
       setPaths(next);
-      setActivePathId(null);
+      setActivePathId(next.find((p) => !p.closed && p.nodes.length > 0)?.id ?? null);
       commitVectorState(next, false);
       return { past: [...h.past, cur], future: h.future.slice(1) };
     });
@@ -307,6 +312,7 @@ function StudioPage() {
       else if (key === "p") setTool("pen");
       else if (key === "f") setTool("freeform");
       else if (key === "c") setTool("curvature");
+      else if (key === "s") setTool("smooth");
       else if (e.key === "+" || e.key === "=") setTool("add-anchor");
       else if (e.key === "-") setTool("delete-anchor");
       else if (key === "k") setTool("convert-point");
@@ -374,6 +380,8 @@ function StudioPage() {
               setTool(nextTool);
             }}
             selectedCount={selectedNodes.length}
+            hasClosedPaths={paths.some((vp) => vp.closed && vp.nodes.length >= 3)}
+            hasMultipleClosedPaths={paths.filter((vp) => vp.closed && vp.nodes.length >= 3).length >= 2}
             canUndo={history.past.length > 0}
             canRedo={history.future.length > 0}
             pencilOnly={pencilOnly}
@@ -388,6 +396,19 @@ function StudioPage() {
             onLazyEnabled={setLazyEnabled}
             lazyRadius={lazyRadius}
             onLazyRadius={setLazyRadius}
+            simplifyTolerance={simplifyTolerance}
+            onSimplifyTolerance={setSimplifyTolerance}
+            simplifyBadge={simplifyBadge}
+            onPathfinder={(op: PathfinderOp) => {
+              setSimplifyBadge(null);
+              applySelectionMutation((cur) => applyPathfinder(cur, op));
+            }}
+            onSimplify={() => {
+              const res = simplifyVectorPaths(paths, simplifyTolerance);
+              setPaths(res.paths);
+              commitVectorState(res.paths, true);
+              setSimplifyBadge(`Nodes: ${res.beforeCount} → ${res.afterCount} (${res.reductionPct}% reduction)`);
+            }}
             onUndo={vectorUndo}
             onRedo={vectorRedo}
             onConvertSelected={(pointType: PointType) =>

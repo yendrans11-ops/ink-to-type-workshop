@@ -36,6 +36,7 @@ function UploadPage() {
   const charsetIds = useProject((s) => s.charsetIds);
   const extraChars = useProject((s) => s.extraChars);
   const format = useProject((s) => s.templateFormat);
+  const customCharsets = useProject((s) => s.customCharsets);
   const setFormat = useProject((s) => s.setTemplateFormat);
   const preprocess = useProject((s) => s.preprocess);
   const setPreprocess = useProject((s) => s.setPreprocess);
@@ -47,7 +48,7 @@ function UploadPage() {
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  const pageCount = buildTemplateLayout(charsetIds, extraChars, format).pageCount;
+  const pageCount = buildTemplateLayout(charsetIds, extraChars, format, customCharsets).pageCount;
 
   if (!hydrated) return <Loading />;
 

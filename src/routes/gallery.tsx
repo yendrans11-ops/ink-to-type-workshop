@@ -56,9 +56,10 @@ function useOpenProject(): ProjectData {
   const meta = useProject((s) => s.meta);
   const spaceWidth = useProject((s) => s.spaceWidth);
   const syllableSpacing = useProject((s) => s.syllableSpacing);
+  const customCharsets = useProject((s) => s.customCharsets);
   return useMemo(
-    () => projectSnapshot({ projectId, charsetIds, extraChars, ghost, templateFormat, glyphs, order, metrics, preprocess, meta, spaceWidth, syllableSpacing }),
-    [projectId, charsetIds, extraChars, ghost, templateFormat, glyphs, order, metrics, preprocess, meta, spaceWidth, syllableSpacing],
+    () => projectSnapshot({ projectId, charsetIds, extraChars, ghost, templateFormat, glyphs, order, metrics, preprocess, meta, spaceWidth, syllableSpacing, customCharsets }),
+    [projectId, charsetIds, extraChars, ghost, templateFormat, glyphs, order, metrics, preprocess, meta, spaceWidth, syllableSpacing, customCharsets],
   );
 }
 

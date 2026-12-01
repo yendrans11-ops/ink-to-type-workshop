@@ -1,10 +1,11 @@
 // Draw one character with Apple Pencil, finger or mouse, then save it into the project.
 import { useEffect, useState } from "react";
-import { ArrowLeft, ArrowRight, Brush, Feather, Eraser, Lasso, PenLine, Redo2, Save, Trash2, Undo2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Brush, Feather, Eraser, Highlighter, Lasso, PenLine, Redo2, Save, Trash2, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { CaliperControls, FlatNibAngleSlider, QuickShapeDelaySlider } from "@/components/typecraft/CaliperControls";
 import { DrawPad, type DrawTool } from "@/components/typecraft/DrawPad";
 import { formatCodepoint } from "@/lib/typecraft/charsets";
 import { BRUSH_MAX, BRUSH_MIN, type Stroke } from "@/lib/typecraft/drawing";
@@ -41,6 +42,8 @@ export function GlyphDrawingCanvas({ slot, glyph, metrics, onSave, onPrev, onNex
     setStabilization,
     penStyle,
     setPenStyle,
+    nibAngle,
+    setNibAngle,
     lassoCloseMode,
     setLassoCloseMode,
     lassoThreshold,
@@ -51,6 +54,16 @@ export function GlyphDrawingCanvas({ slot, glyph, metrics, onSave, onPrev, onNex
     setLazyEnabled,
     lazyRadius,
     setLazyRadius,
+    quickShapeEnabled,
+    setQuickShapeEnabled,
+    quickShapeHoldMs,
+    setQuickShapeHoldMs,
+    capStyle,
+    setCapStyle,
+    cornerStyle,
+    setCornerStyle,
+    serifBracket,
+    applyEdgeTemplate,
   } = usePenSettings();
   const [pencilOnly, setPencilOnly] = useState(false);
   const [ghost, setGhost] = useState(true);
@@ -88,16 +101,25 @@ export function GlyphDrawingCanvas({ slot, glyph, metrics, onSave, onPrev, onNex
         <DrawPad
           strokes={strokes}
           onStroke={add}
+          onReplaceStrokes={(next) => { setRedo([]); change(next); }}
           tool={tool}
           brush={brush}
           smooth={smooth}
           stabilization={stabilization}
           penStyle={penStyle}
+          nibAngle={nibAngle}
           lassoCloseMode={lassoCloseMode}
           lassoThreshold={lassoThreshold}
           lassoErase={lassoErase}
           lazyEnabled={lazyEnabled}
           lazyRadius={lazyRadius}
+          quickShapeEnabled={quickShapeEnabled}
+          quickShapeHoldMs={quickShapeHoldMs}
+          caliperMode="off"
+          capStyle={capStyle}
+          cornerStyle={cornerStyle}
+          onCornerStyleChange={setCornerStyle}
+          serifBracket={serifBracket}
           pencilOnly={pencilOnly}
           onPencil={() => !pencilOnly && setPencil(true)}
           metrics={metrics}
@@ -125,10 +147,23 @@ export function GlyphDrawingCanvas({ slot, glyph, metrics, onSave, onPrev, onNex
         </ToggleGroup>
 
         <div className="flex items-center gap-1.5">
-          <ToggleGroup type="single" value={tool === "pen" ? penStyle : ""} onValueChange={(v) => { if (v === "pen" || v === "brush" || v === "calligraphy") { setPenStyle(v); setTool("pen"); } }} variant="outline" aria-label="Pen style" className="flex-1">
+          <ToggleGroup
+            type="single"
+            value={tool === "pen" ? penStyle : ""}
+            onValueChange={(v) => {
+              if (v === "pen" || v === "brush" || v === "calligraphy" || v === "flat") {
+                setPenStyle(v);
+                setTool("pen");
+              }
+            }}
+            variant="outline"
+            aria-label="Pen style"
+            className="flex-1"
+          >
             <ToggleGroupItem value="pen" className="h-11 flex-1" aria-label="Round pen" title="Round pen"><PenLine /></ToggleGroupItem>
             <ToggleGroupItem value="brush" className="h-11 flex-1" aria-label="Brush pen" title="Brush pen"><Brush /></ToggleGroupItem>
             <ToggleGroupItem value="calligraphy" className="h-11 flex-1" aria-label="Calligraphy pen" title="Calligraphy pen"><Feather /></ToggleGroupItem>
+            <ToggleGroupItem value="flat" className="h-11 flex-1" aria-label="Flat tip pen" title="Flat tip pen (adjustable angle)"><Highlighter /></ToggleGroupItem>
           </ToggleGroup>
           <Button
             type="button"
@@ -143,6 +178,19 @@ export function GlyphDrawingCanvas({ slot, glyph, metrics, onSave, onPrev, onNex
             <span>Lasso</span>
           </Button>
         </div>
+
+        <CaliperControls
+          compact
+          quickShapeEnabled={quickShapeEnabled}
+          quickShapeHoldMs={quickShapeHoldMs}
+          onQuickShapeChange={setQuickShapeEnabled}
+          capStyle={capStyle}
+          onCapStyleChange={setCapStyle}
+          cornerStyle={cornerStyle}
+          onCornerStyleChange={setCornerStyle}
+          serifBracket={serifBracket}
+          onApplyEdgeTemplate={applyEdgeTemplate}
+        />
 
         {tool === "lasso" && (
           <div className="space-y-2 rounded-md border bg-muted/30 p-2">
@@ -182,8 +230,13 @@ export function GlyphDrawingCanvas({ slot, glyph, metrics, onSave, onPrev, onNex
 
         <div className="space-y-2 px-1">
           <div className="flex justify-between text-sm"><span className="font-medium">Nib</span><span className="font-mono text-xs tabular-nums text-muted-foreground">{brush} u</span></div>
-          <Slider value={[brush]} min={BRUSH_MIN} max={BRUSH_MAX} step={5} onValueChange={([v]) => v !== undefined && setBrush(v)} aria-label="Nib size" />
+          <Slider value={[brush]} min={BRUSH_MIN} max={BRUSH_MAX} step={1} onValueChange={([v]) => v !== undefined && setBrush(v)} aria-label="Nib size" />
         </div>
+        {tool === "pen" && penStyle === "flat" && (
+          <div className="px-1">
+            <FlatNibAngleSlider angle={nibAngle} onAngleChange={setNibAngle} />
+          </div>
+        )}
 
         <div className="space-y-2 px-1"><span className="text-sm font-medium">Smoothing</span><Slider value={[smooth]} min={0} max={1} step={0.05} onValueChange={([v]) => v !== undefined && setSmooth(v)} aria-label="Smoothing" /></div>
         <div className="space-y-2 px-1">
@@ -200,6 +253,11 @@ export function GlyphDrawingCanvas({ slot, glyph, metrics, onSave, onPrev, onNex
             <div className="flex min-h-11 items-center">
               <Slider value={[lazyRadius]} min={LAZY_RADIUS_MIN} max={LAZY_RADIUS_MAX} step={5} onValueChange={([v]) => v !== undefined && setLazyRadius(v)} aria-label="Rubber band tether radius" />
             </div>
+          </div>
+        )}
+        {quickShapeEnabled && (
+          <div className="px-1">
+            <QuickShapeDelaySlider holdMs={quickShapeHoldMs} onHoldMsChange={setQuickShapeHoldMs} />
           </div>
         )}
 

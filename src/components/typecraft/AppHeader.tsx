@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Grid3x3, LayoutGrid, PenLine } from "lucide-react";
+import { Grid3x3, LayoutGrid, PenLine, PenTool } from "lucide-react";
 import { AccountButton } from "@/components/typecraft/AccountButton";
 import { cn } from "@/lib/utils";
 
@@ -45,6 +45,14 @@ export function AppHeader({ className }: { className?: string }) {
           >
             <PenLine className="size-3.5 text-proof" />
             <span className="whitespace-nowrap">Draw</span>
+          </Link>
+          <Link
+            to="/pen"
+            className="flex h-10 shrink-0 items-center gap-2 rounded-md px-3 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            activeProps={{ className: "bg-card text-foreground shadow-sm ring-1 ring-border" }}
+          >
+            <PenTool className="size-3.5 text-proof" />
+            <span className="whitespace-nowrap">Pen</span>
           </Link>
           <Link
             to="/gallery"

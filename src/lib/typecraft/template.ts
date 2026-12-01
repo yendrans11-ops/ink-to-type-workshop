@@ -80,7 +80,12 @@ export function cellPosition(cell: number, spec: PageSpec = PRINT_SPEC) {
   return { x: spec.gridLeft + col * (spec.box + spec.gapX), y: spec.gridTop + row * spec.pitchY + spec.labelH };
 }
 
-export function buildTemplateLayout(charsetIds: string[], extraChars: string, format: TemplateFormat = "print"): TemplateLayout {
+export function buildTemplateLayout(
+  charsetIds: string[],
+  extraChars: string,
+  format: TemplateFormat = "print",
+  customCharsets: { id: string; chars: string }[] = [],
+): TemplateLayout {
   const spec = specFor(format);
   const perPage = spec.cols * spec.rows;
   const defs: { id: string; cp: number; isMark: boolean; setId: string }[] = [];
@@ -92,6 +97,15 @@ export function buildTemplateLayout(charsetIds: string[], extraChars: string, fo
       seen.add(c.cp);
       defs.push({ id: `${set.id}-${c.cp.toString(16)}`, cp: c.cp, isMark: !!c.isMark, setId: set.id });
     });
+  }
+  for (const cs of customCharsets) {
+    if (!charsetIds.includes(cs.id)) continue;
+    for (const ch of Array.from(cs.chars)) {
+      const cp = ch.codePointAt(0)!;
+      if (cp <= 0x20 || seen.has(cp)) continue;
+      seen.add(cp);
+      defs.push({ id: `${cs.id}-${cp.toString(16)}`, cp, isMark: isCombiningMark(cp), setId: cs.id });
+    }
   }
   for (const ch of Array.from(extraChars)) {
     const cp = ch.codePointAt(0)!;

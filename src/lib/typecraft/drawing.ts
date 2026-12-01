@@ -2,8 +2,71 @@
 // descender at the bottom), exactly like a template box, so a drawn glyph rasterises into the same tile the
 // scanner produces and goes through the same Potrace tracing.
 import { getStroke } from "perfect-freehand";
+import { cubicAt } from "./contours";
 import { DEFAULT_LASSO_THRESHOLD, resolveLasso, type CloseMode, type Point } from "./lasso";
 import { TILE, TILE_ASCENDER, UNITS_PER_EM } from "./trace";
+
+export type CapStyle = "flat" | "round" | "slab";
+export type CornerStyle = "edged" | "rounded" | "slab";
+export type CaliperMode = "off" | "locked";
+export type SerifBracketStyle = "angled" | "refined" | "unbracketed" | "block";
+export type TerminalStyle = "sans" | "serif" | "modern" | "slab" | "round";
+
+export type BezierStrokeNode = {
+  x: number;
+  y: number;
+  inX?: number;
+  inY?: number;
+  outX?: number;
+  outY?: number;
+  width?: number;
+  terminalStyle?: TerminalStyle;
+  cornerStyle?: CornerStyle;
+};
+
+export type QuickShapeGeometry =
+  | {
+      type: "line";
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      serifBracket?: SerifBracketStyle;
+      startCap?: CapStyle;
+      endCap?: CapStyle;
+      startBracket?: SerifBracketStyle;
+      endBracket?: SerifBracketStyle;
+    }
+  | {
+      type: "polyline";
+      points: { x: number; y: number }[];
+      widths: number[];
+      cornerStyle: CornerStyle;
+      cornerStyles?: CornerStyle[];
+      serifBracket?: SerifBracketStyle;
+      startCap?: CapStyle;
+      endCap?: CapStyle;
+      startBracket?: SerifBracketStyle;
+      endBracket?: SerifBracketStyle;
+      filled?: boolean;
+    }
+  | {
+      type: "bezierPath";
+      closed: boolean;
+      nodes: BezierStrokeNode[];
+      cornerStyle?: CornerStyle;
+    }
+  | {
+      type: "ellipse";
+      cx: number;
+      cy: number;
+      rx: number;
+      ry: number;
+      rotation: number;
+      contrast?: number;
+      stressDeg?: number;
+      filled?: boolean;
+    };
 
 /** One pen or lasso-fill stroke. `pts` is flat [x, y, pressure, …] with x/y as 0–1 fractions of the pad; `size` is the nib width in font units. */
 export type Stroke = {
@@ -14,7 +77,10 @@ export type Stroke = {
   erase?: boolean;
   pts: number[];
   smooth?: number;
-  penStyle?: "pen" | "brush" | "calligraphy";
+  penStyle?: "pen" | "brush" | "calligraphy" | "flat";
+  nibAngle?: number;
+  capStyle?: CapStyle;
+  quickShape?: QuickShapeGeometry;
 };
 
 /** Default smoothing (perfect-freehand streamline) for new strokes; 0 = raw, 1 = very smooth. */
@@ -32,11 +98,514 @@ function resolveLassoStroke(st: Stroke) {
   );
 }
 
+type SegGeom = {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  ux: number;
+  uy: number;
+  nx: number;
+  ny: number;
+  len: number;
+  hw: number;
+};
+
+function rayIntersect(
+  ax: number,
+  ay: number,
+  aux: number,
+  auy: number,
+  bx: number,
+  by: number,
+  bux: number,
+  buy: number,
+): [number, number] | null {
+  const det = aux * buy - auy * bux;
+  if (Math.abs(det) < 1e-5) return null;
+  const t = ((bx - ax) * buy - (by - ay) * bux) / det;
+  return [ax + aux * t, ay + auy * t];
+}
+
+function appendTerminalCap(
+  out: [number, number][],
+  x: number,
+  y: number,
+  ux: number,
+  uy: number,
+  nx: number,
+  ny: number,
+  hw: number,
+  cap: CapStyle,
+  len: number,
+  isEnd: boolean,
+  serifBracket: SerifBracketStyle = "block",
+) {
+  // Outward unit axis pointing away from the segment at this tip.
+  const outX = isEnd ? ux : -ux;
+  const outY = isEnd ? uy : -uy;
+  // Sweep sign so left->right at end and right->left at start stay consistent in CCW/CW polygon order.
+  const lSide = isEnd ? 1 : -1;
+  const rSide = -lSide;
+
+  if (cap === "round") {
+    const startAng = Math.atan2(lSide * ny, lSide * nx);
+    const cross = lSide * nx * outY - lSide * ny * outX;
+    const sweep = cross >= 0 ? Math.PI : -Math.PI;
+    const steps = 12;
+    for (let i = 0; i <= steps; i++) {
+      const a = startAng + (i / steps) * sweep;
+      out.push([x + Math.cos(a) * hw, y + Math.sin(a) * hw]);
+    }
+    return;
+  }
+
+  if (cap === "slab") {
+    const isModernHairline = serifBracket === "unbracketed";
+    const wingScale = serifBracket === "block" ? 1.0 : isModernHairline ? 0.92 : serifBracket === "refined" ? 0.8 : 0.78;
+    const wing = Math.max(hw * wingScale, 14 / UNITS_PER_EM);
+    const sh = hw + wing;
+    const thicknessScale = serifBracket === "block" ? 0.72 : isModernHairline ? 0.28 : 0.5;
+    const minThickness = (isModernHairline ? 7 : 14) / UNITS_PER_EM;
+    const slabT = Math.min(len * 0.28, Math.max(hw * thicknessScale, minThickness));
+    const ix = x - outX * slabT;
+    const iy = y - outY * slabT;
+    const bracketDx = serifBracket === "refined" ? outX * (slabT * 0.42) : serifBracket === "angled" ? outX * (slabT * 0.28) : 0;
+
+    if (serifBracket === "refined" || serifBracket === "angled") {
+      // Bracketed transition from stem edge into serif pad
+      out.push([ix - outX * (slabT * 0.35) + lSide * nx * hw, iy - outY * (slabT * 0.35) + lSide * ny * hw]);
+      out.push([ix + bracketDx * 0.2 + lSide * nx * sh, iy + bracketDx * 0.2 + lSide * ny * sh]);
+    } else {
+      out.push([ix + lSide * nx * hw, iy + lSide * ny * hw]);
+      out.push([ix + lSide * nx * sh, iy + lSide * ny * sh]);
+    }
+
+    const angleShift = serifBracket === "angled" && !isEnd ? outX * (slabT * 0.22) : 0;
+    out.push([x - angleShift + lSide * nx * sh, y - angleShift + lSide * ny * sh]);
+    out.push([x + rSide * nx * sh, y + rSide * ny * sh]);
+
+    if (serifBracket === "refined" || serifBracket === "angled") {
+      out.push([ix + bracketDx * 0.2 + rSide * nx * sh, iy + bracketDx * 0.2 + rSide * ny * sh]);
+      out.push([ix - outX * (slabT * 0.35) + rSide * nx * hw, iy - outY * (slabT * 0.35) + rSide * ny * hw]);
+    } else {
+      out.push([ix + rSide * nx * sh, iy + rSide * ny * sh]);
+      out.push([ix + rSide * nx * hw, iy + rSide * ny * hw]);
+    }
+    return;
+  }
+
+  out.push([x + lSide * nx * hw, y + lSide * ny * hw]);
+  out.push([x + rSide * nx * hw, y + rSide * ny * hw]);
+}
+
+function appendCornerJoin(
+  out: [number, number][],
+  vx: number,
+  vy: number,
+  a: SegGeom,
+  b: SegGeom,
+  side: 1 | -1,
+  isOuter: boolean,
+  cornerStyle: CornerStyle,
+) {
+  const pax = vx + side * a.nx * a.hw;
+  const pay = vy + side * a.ny * a.hw;
+  const pbx = vx + side * b.nx * b.hw;
+  const pby = vy + side * b.ny * b.hw;
+  const miter = rayIntersect(pax, pay, a.ux, a.uy, pbx, pby, b.ux, b.uy);
+  const maxR = 3.8 * Math.max(a.hw, b.hw);
+
+  if (!isOuter) {
+    if (miter && Math.hypot(miter[0] - vx, miter[1] - vy) <= Math.min(a.len, b.len) * 0.95 + Math.max(a.hw, b.hw)) {
+      out.push(miter);
+    } else {
+      out.push([pax, pay], [vx, vy], [pbx, pby]);
+    }
+    return;
+  }
+
+  if (cornerStyle === "rounded") {
+    const angA = Math.atan2(side * a.ny, side * a.nx);
+    const angB = Math.atan2(side * b.ny, side * b.nx);
+    let dAng = angB - angA;
+    while (dAng > Math.PI) dAng -= Math.PI * 2;
+    while (dAng < -Math.PI) dAng += Math.PI * 2;
+    const steps = 10;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const r = a.hw + (b.hw - a.hw) * t;
+      const ang = angA + dAng * t;
+      out.push([vx + Math.cos(ang) * r, vy + Math.sin(ang) * r]);
+    }
+    return;
+  }
+
+  if (cornerStyle === "slab") {
+    const sumX = side * (a.nx + b.nx);
+    const sumY = side * (a.ny + b.ny);
+    const sumLen = Math.hypot(sumX, sumY);
+    const bx = sumLen > 1e-5 ? sumX / sumLen : miter ? (miter[0] - vx) / (Math.hypot(miter[0] - vx, miter[1] - vy) || 1) : side * a.nx;
+    const by = sumLen > 1e-5 ? sumY / sumLen : miter ? (miter[1] - vy) / (Math.hypot(miter[0] - vx, miter[1] - vy) || 1) : side * a.ny;
+    const px = -by;
+    const py = bx;
+    const miterDist = miter ? Math.min(maxR, Math.hypot(miter[0] - vx, miter[1] - vy)) : Math.max(a.hw, b.hw);
+    const padExt = Math.max(Math.max(a.hw, b.hw) * 0.45, 12 / UNITS_PER_EM);
+    const slabDist = miterDist + padExt;
+    const pA = (pax - vx) * px + (pay - vy) * py;
+    const pB = (pbx - vx) * px + (pby - vy) * py;
+    const span = Math.max(Math.abs(pA), Math.abs(pB), Math.max(a.hw, b.hw) * 0.9);
+    const signA = pA >= 0 ? 1 : -1;
+    out.push(
+      [pax, pay],
+      [vx + bx * slabDist + px * signA * span, vy + by * slabDist + py * signA * span],
+      [vx + bx * slabDist - px * signA * span, vy + by * slabDist - py * signA * span],
+      [pbx, pby],
+    );
+    return;
+  }
+
+  // "edged": sharp miter corner (beveled cleanly only on extreme acute hairpins)
+  if (miter) {
+    const mDist = Math.hypot(miter[0] - vx, miter[1] - vy);
+    if (mDist <= maxR) {
+      out.push(miter);
+      return;
+    }
+    const cx = miter[0] - vx;
+    const cy = miter[1] - vy;
+    const uxB = cx / mDist;
+    const uyB = cy / mDist;
+    const limitX = vx + uxB * maxR;
+    const limitY = vy + uyB * maxR;
+    const perpX = -uyB;
+    const perpY = uxB;
+    const c1 = rayIntersect(pax, pay, a.ux, a.uy, limitX, limitY, perpX, perpY);
+    const c2 = rayIntersect(pbx, pby, b.ux, b.uy, limitX, limitY, perpX, perpY);
+    if (c1 && c2) {
+      out.push(c1, c2);
+      return;
+    }
+  }
+  out.push([pax, pay], [pbx, pby]);
+}
+
+function terminalToCapAndBracket(
+  t: TerminalStyle | undefined,
+  fallbackCap: CapStyle,
+  fallbackBracket: SerifBracketStyle,
+): { cap: CapStyle; bracket: SerifBracketStyle } {
+  if (t === "sans") return { cap: "flat", bracket: "unbracketed" };
+  if (t === "round") return { cap: "round", bracket: "unbracketed" };
+  if (t === "modern") return { cap: "slab", bracket: "unbracketed" };
+  if (t === "serif") return { cap: "slab", bracket: "refined" };
+  if (t === "slab") return { cap: "slab", bracket: "block" };
+  return { cap: fallbackCap, bracket: fallbackBracket };
+}
+
+function polylineOutline(
+  vertices: { x: number; y: number }[],
+  widths: number[],
+  cap: CapStyle,
+  cornerStyle: CornerStyle,
+  serifBracket: SerifBracketStyle = "block",
+  opts: {
+    startCap?: CapStyle;
+    endCap?: CapStyle;
+    startBracket?: SerifBracketStyle;
+    endBracket?: SerifBracketStyle;
+    cornerStyles?: CornerStyle[];
+  } = {},
+): [number, number][] {
+  const segs: SegGeom[] = [];
+  for (let i = 0; i < vertices.length - 1; i++) {
+    const p1 = vertices[i]!;
+    const p2 = vertices[i + 1]!;
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const len = Math.hypot(dx, dy);
+    if (len <= 1e-6) continue;
+    const ux = dx / len;
+    const uy = dy / len;
+    const w = widths[i] ?? widths[0] ?? 60;
+    segs.push({
+      x1: p1.x,
+      y1: p1.y,
+      x2: p2.x,
+      y2: p2.y,
+      ux,
+      uy,
+      nx: -uy,
+      ny: ux,
+      len,
+      hw: Math.max(1 / UNITS_PER_EM, (w / UNITS_PER_EM) * 0.5),
+    });
+  }
+
+  if (!segs.length) {
+    const v = vertices[0] ?? { x: 0.5, y: 0.5 };
+    const hw = Math.max(1 / UNITS_PER_EM, ((widths[0] ?? 60) / UNITS_PER_EM) * 0.5);
+    const poly: [number, number][] = [];
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      poly.push([v.x + Math.cos(a) * hw, v.y + Math.sin(a) * hw]);
+    }
+    return poly;
+  }
+
+  const leftChain: [number, number][] = [];
+  const rightChain: [number, number][] = [];
+
+  for (let i = 0; i < segs.length - 1; i++) {
+    const a = segs[i]!;
+    const b = segs[i + 1]!;
+    const cross = a.ux * b.uy - a.uy * b.ux;
+    if (Math.abs(cross) < 1e-4 && a.ux * b.ux + a.uy * b.uy > 0) {
+      leftChain.push([a.x2 + a.nx * ((a.hw + b.hw) * 0.5), a.y2 + a.ny * ((a.hw + b.hw) * 0.5)]);
+      rightChain.push([a.x2 - a.nx * ((a.hw + b.hw) * 0.5), a.y2 - a.ny * ((a.hw + b.hw) * 0.5)]);
+    } else {
+      // In y-down coords with n = (-uy, ux): cross > 0 turns clockwise (right), so -n (rightChain) is OUTER and +n (leftChain) is INNER.
+      const leftOuter = cross < 0;
+      const jointCorner = opts.cornerStyles?.[i] ?? cornerStyle;
+      appendCornerJoin(leftChain, a.x2, a.y2, a, b, 1, leftOuter, jointCorner);
+      appendCornerJoin(rightChain, a.x2, a.y2, a, b, -1, !leftOuter, jointCorner);
+    }
+  }
+
+  const poly: [number, number][] = [];
+  const first = segs[0]!;
+  const last = segs[segs.length - 1]!;
+  const startCap = opts.startCap ?? cap;
+  const endCap = opts.endCap ?? cap;
+  const startBracket = opts.startBracket ?? serifBracket;
+  const endBracket = opts.endBracket ?? serifBracket;
+  // Start cap ends cleanly at first's +n (left side), then runs leftChain -> end cap -> reversed rightChain.
+  appendTerminalCap(poly, first.x1, first.y1, first.ux, first.uy, first.nx, first.ny, first.hw, startCap, first.len, false, startBracket);
+  for (const pt of leftChain) poly.push(pt);
+  appendTerminalCap(poly, last.x2, last.y2, last.ux, last.uy, last.nx, last.ny, last.hw, endCap, last.len, true, endBracket);
+  for (let i = rightChain.length - 1; i >= 0; i--) poly.push(rightChain[i]!);
+  return poly;
+}
+
+function bezierPathOutline(
+  nodes: BezierStrokeNode[],
+  closed: boolean,
+  defaultWidth: number,
+  fallbackCap: CapStyle,
+  fallbackCorner: CornerStyle,
+): [number, number][] {
+  if (!nodes.length) return [];
+  if (nodes.length === 1) {
+    const n = nodes[0]!;
+    return polylineOutline([n], [n.width ?? defaultWidth], fallbackCap, fallbackCorner);
+  }
+
+  const polyPts: { x: number; y: number }[] = [{ x: nodes[0]!.x, y: nodes[0]!.y }];
+  const segWidths: number[] = [];
+  const vertexCornerStyles: CornerStyle[] = [];
+
+  const segCount = closed ? nodes.length : nodes.length - 1;
+  for (let i = 0; i < segCount; i++) {
+    const a = nodes[i]!;
+    const b = nodes[(i + 1) % nodes.length]!;
+    const wA = a.width ?? defaultWidth;
+    const wB = b.width ?? defaultWidth;
+    const hasCurve = a.outX !== undefined || a.outY !== undefined || b.inX !== undefined || b.inY !== undefined;
+    const subSteps = hasCurve ? 24 : Math.abs(wA - wB) > 2 ? 6 : 1;
+
+    for (let s = 1; s <= subSteps; s++) {
+      const tMid = (s - 0.5) / subSteps;
+      const tEnd = s / subSteps;
+      const pt = hasCurve
+        ? cubicAt(
+            [a.x, a.y],
+            [a.outX ?? a.x, a.outY ?? a.y],
+            [b.inX ?? b.x, b.inY ?? b.y],
+            [b.x, b.y],
+            tEnd,
+          )
+        : [a.x + (b.x - a.x) * tEnd, a.y + (b.y - a.y) * tEnd];
+      polyPts.push({ x: pt[0]!, y: pt[1]! });
+      segWidths.push(wA + (wB - wA) * tMid);
+      if (s < subSteps) {
+        vertexCornerStyles.push("rounded");
+      } else if (i < segCount - 1) {
+        const isSmoothNode = b.inX !== undefined || b.outX !== undefined;
+        vertexCornerStyles.push(b.cornerStyle ?? (isSmoothNode ? "rounded" : fallbackCorner));
+      }
+    }
+  }
+
+  if (!closed) {
+    const startStyle = terminalToCapAndBracket(nodes[0]!.terminalStyle, fallbackCap, "block");
+    const endStyle = terminalToCapAndBracket(nodes[nodes.length - 1]!.terminalStyle, fallbackCap, "block");
+    return polylineOutline(polyPts, segWidths, fallbackCap, fallbackCorner, "block", {
+      startCap: startStyle.cap,
+      endCap: endStyle.cap,
+      startBracket: startStyle.bracket,
+      endBracket: endStyle.bracket,
+      cornerStyles: vertexCornerStyles,
+    });
+  }
+
+  // Closed Bezier path: build clean outer & inner offset chains across every segment, then connect with zero-width seam.
+  const segs: SegGeom[] = [];
+  for (let i = 0; i < polyPts.length - 1; i++) {
+    const p1 = polyPts[i]!;
+    const p2 = polyPts[i + 1]!;
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const len = Math.hypot(dx, dy);
+    if (len <= 1e-6) continue;
+    const ux = dx / len;
+    const uy = dy / len;
+    segs.push({
+      x1: p1.x,
+      y1: p1.y,
+      x2: p2.x,
+      y2: p2.y,
+      ux,
+      uy,
+      nx: -uy,
+      ny: ux,
+      len,
+      hw: Math.max(1 / UNITS_PER_EM, ((segWidths[i] ?? defaultWidth) / UNITS_PER_EM) * 0.5),
+    });
+  }
+  if (!segs.length) return [];
+
+  const closeCorner = nodes[0]!.cornerStyle ?? fallbackCorner;
+  const cornerAt = [...vertexCornerStyles, closeCorner];
+  const leftLoop: [number, number][] = [];
+  const rightLoop: [number, number][] = [];
+
+  for (let i = 0; i < segs.length; i++) {
+    const a = segs[i]!;
+    const b = segs[(i + 1) % segs.length]!;
+    const cross = a.ux * b.uy - a.uy * b.ux;
+    if (Math.abs(cross) < 1e-4 && a.ux * b.ux + a.uy * b.uy > 0) {
+      leftLoop.push([a.x2 + a.nx * ((a.hw + b.hw) * 0.5), a.y2 + a.ny * ((a.hw + b.hw) * 0.5)]);
+      rightLoop.push([a.x2 - a.nx * ((a.hw + b.hw) * 0.5), a.y2 - a.ny * ((a.hw + b.hw) * 0.5)]);
+    } else {
+      const leftOuter = cross < 0;
+      const cStyle = cornerAt[i] ?? fallbackCorner;
+      appendCornerJoin(leftLoop, a.x2, a.y2, a, b, 1, leftOuter, cStyle);
+      appendCornerJoin(rightLoop, a.x2, a.y2, a, b, -1, !leftOuter, cStyle);
+    }
+  }
+  if (!leftLoop.length || !rightLoop.length) return [];
+  const ring: [number, number][] = [...leftLoop, leftLoop[0]!, rightLoop[0]!];
+  for (let i = rightLoop.length - 1; i >= 0; i--) {
+    ring.push(rightLoop[i]!);
+  }
+  return ring;
+}
+
+function quickShapeOutline(st: Stroke): [number, number][] {
+  const qs = st.quickShape!;
+  const cap = st.capStyle ?? "flat";
+  const hw = Math.max(1 / UNITS_PER_EM, (st.size / UNITS_PER_EM) * 0.5);
+
+  if (qs.type === "line") {
+    return polylineOutline(
+      [
+        { x: qs.x1, y: qs.y1 },
+        { x: qs.x2, y: qs.y2 },
+      ],
+      [st.size],
+      cap,
+      "edged",
+      qs.serifBracket,
+      {
+        ...(qs.startCap ? { startCap: qs.startCap } : null),
+        ...(qs.endCap ? { endCap: qs.endCap } : null),
+        ...(qs.startBracket ? { startBracket: qs.startBracket } : null),
+        ...(qs.endBracket ? { endBracket: qs.endBracket } : null),
+      },
+    );
+  }
+
+  if (qs.type === "polyline") {
+    if (qs.filled && qs.points.length >= 3) {
+      const uniquePts =
+        qs.points.length >= 4 &&
+        Math.hypot(qs.points[0]!.x - qs.points[qs.points.length - 1]!.x, qs.points[0]!.y - qs.points[qs.points.length - 1]!.y) <= 1e-3
+          ? qs.points.slice(0, -1)
+          : qs.points;
+      return uniquePts.map((pt): [number, number] => [pt.x, pt.y]);
+    }
+    return polylineOutline(qs.points, qs.widths, cap, qs.cornerStyle, qs.serifBracket, {
+      ...(qs.startCap ? { startCap: qs.startCap } : null),
+      ...(qs.endCap ? { endCap: qs.endCap } : null),
+      ...(qs.startBracket ? { startBracket: qs.startBracket } : null),
+      ...(qs.endBracket ? { endBracket: qs.endBracket } : null),
+      ...(qs.cornerStyles ? { cornerStyles: qs.cornerStyles } : null),
+    });
+  }
+
+  if (qs.type === "bezierPath") {
+    return bezierPathOutline(qs.nodes, qs.closed, st.size, cap, qs.cornerStyle ?? "edged");
+  }
+
+  // Hollow ellipse/circle ring encoded as outer loop + inner reverse loop connected cleanly by zero-width bridge,
+  // or solid filled ellipse when `qs.filled` is true.
+  const hb = Math.max(1 / UNITS_PER_EM, ((qs.contrast ?? st.size) / UNITS_PER_EM) * 0.5);
+  const cosR = Math.cos(qs.rotation);
+  const sinR = Math.sin(qs.rotation);
+  const stressRad = ((qs.stressDeg ?? 0) * Math.PI) / 180;
+  const cosS = Math.cos(stressRad);
+  const sinS = Math.sin(stressRad);
+  const steps = 64;
+  const outer: [number, number][] = [];
+  const inner: [number, number][] = [];
+  const rxSafe = Math.max(1e-4, qs.rx);
+  const rySafe = Math.max(1e-4, qs.ry);
+
+  for (let i = 0; i <= steps; i++) {
+    const theta = (i / steps) * Math.PI * 2;
+    const c = Math.cos(theta);
+    const s = Math.sin(theta);
+    const lx = rxSafe * c;
+    const ly = rySafe * s;
+    const px = qs.cx + lx * cosR - ly * sinR;
+    const py = qs.cy + lx * sinR + ly * cosR;
+
+    // Outward unit normal in local and world space.
+    const nLocalX = c / rxSafe;
+    const nLocalY = s / rySafe;
+    const nLen = Math.hypot(nLocalX, nLocalY) || 1;
+    const ulx = nLocalX / nLen;
+    const uly = nLocalY / nLen;
+    const nx = ulx * cosR - uly * sinR;
+    const ny = ulx * sinR + uly * cosR;
+
+    const snx = nx * cosS + ny * sinS;
+    const sny = -nx * sinS + ny * cosS;
+    const halfT = qs.filled ? 0 : Math.hypot(snx * hw, sny * hb);
+    outer.push([px + nx * halfT, py + ny * halfT]);
+    if (!qs.filled) {
+      const inDist = Math.min(halfT, Math.min(rxSafe, rySafe) * 0.92);
+      inner.push([px - nx * inDist, py - ny * inDist]);
+    }
+  }
+
+  if (qs.filled) return outer;
+
+  const ring: [number, number][] = [...outer];
+  for (let i = inner.length - 1; i >= 0; i--) {
+    ring.push(inner[i]!);
+  }
+  return ring;
+}
+
 /**
  * Smooth, pressure-tapered outline polygon (pad fractions) for a stroke drawn with smoothing.
  * Strokes saved before smoothing existed have no `smooth` and keep their original disc rendering.
  */
 export function strokeOutline(st: Stroke, last = true): [number, number][] {
+  if (st.quickShape) {
+    return quickShapeOutline(st);
+  }
   if (st.kind === "lassoFill") {
     const resolved = resolveLassoStroke(st);
     if (resolved.closed) {
@@ -49,8 +618,11 @@ export function strokeOutline(st: Stroke, last = true): [number, number][] {
   for (let k = 0; k < n; k++) rawPts.push([st.pts[k * 3]! * 1000, st.pts[k * 3 + 1]! * 1000, st.pts[k * 3 + 2]!]);
   const sm = st.smooth ?? DEFAULT_SMOOTH;
   const calligraphy = st.penStyle === "calligraphy" && !st.erase;
+  const flatTip = st.penStyle === "flat" && !st.erase;
   const brushPen = st.penStyle === "brush" && !st.erase;
-  const penThinning = calligraphy ? 0 : brushPen ? 0.75 : 0.18;
+  const broadNib = calligraphy || flatTip;
+  const penThinning = broadNib ? 0 : brushPen ? 0.75 : 0.18;
+  const effectiveSize = Math.max(1, st.size);
 
   // Clamp pressure-based size variation so stroke width on bends never exceeds 1.25x nominal nib size,
   // and anchor sharp corner vertices (> 45 deg turn) so perfect-freehand does not fillet/cut the apex.
@@ -82,20 +654,29 @@ export function strokeOutline(st: Stroke, last = true): [number, number][] {
     }
   }
 
-  // A fixed 45-degree elliptical nib: map its narrow axis to a round nib, then map back.
-  const c = Math.SQRT1_2;
-  const input = calligraphy ? pts.map(([x, y, p]): [number, number, number] => [(x + y) * c, (y - x) * c / 0.22, p]) : pts;
+  // Angled broad/chisel nib transform: rotate by -nibAngle, stretch thin axis to unit width, then invert.
+  const nibAngleRad = ((flatTip ? (st.nibAngle ?? 0) : 45) * Math.PI) / 180;
+  const cosN = Math.cos(nibAngleRad);
+  const sinN = Math.sin(nibAngleRad);
+  const narrowRatio = flatTip ? 0.14 : 0.22;
+  const input = broadNib
+    ? pts.map(([x, y, p]): [number, number, number] => [x * cosN + y * sinN, (-x * sinN + y * cosN) / narrowRatio, p])
+    : pts;
   const out = getStroke(input, {
-    size: (st.size * 1.35 / UNITS_PER_EM) * 1000,
+    size: (effectiveSize * 1.35 / UNITS_PER_EM) * 1000,
     thinning: penThinning,
-    smoothing: 0.38,
+    smoothing: flatTip ? 0.15 : 0.38,
     streamline: sm * 0.35,
     simulatePressure: false,
     last,
-    start: { taper: brushPen ? st.size * 0.5 : 0, cap: true },
-    end: { taper: brushPen ? st.size * 0.8 : 0, cap: true },
+    start: { taper: brushPen ? effectiveSize * 0.5 : 0, cap: !flatTip && st.capStyle !== "flat" },
+    end: { taper: brushPen ? effectiveSize * 0.8 : 0, cap: !flatTip && st.capStyle !== "flat" },
   });
-  const polygon = out.map(([x = 0, y = 0]): [number, number] => calligraphy ? [(x - y * 0.22) * c / 1000, (x + y * 0.22) * c / 1000] : [x / 1000, y / 1000]);
+  const polygon = out.map(([u = 0, v = 0]): [number, number] => {
+    if (!broadNib) return [u / 1000, v / 1000];
+    const vy = v * narrowRatio;
+    return [(u * cosN - vy * sinN) / 1000, (u * sinN + vy * cosN) / 1000];
+  });
   // Selective angle-aware outline rounding: preserve sharp corners/caps (> 45 deg), smooth gentle curves subtly.
   const rounded: [number, number][] = [];
   const len = polygon.length;
@@ -169,7 +750,7 @@ function fillPolygon(cov: Float32Array, size: number, poly: [number, number][], 
   }
 }
 
-export const BRUSH_MIN = 20;
+export const BRUSH_MIN = 0;
 export const BRUSH_MAX = 160;
 export const DEFAULT_BRUSH = 70;
 
@@ -259,7 +840,7 @@ export function strokesToPotraceTile(
   let overflow = 0;
   for (const st of strokes) {
     if (st.erase) continue;
-    const halfNib = (st.size * 0.85) / UNITS_PER_EM;
+    const halfNib = (st.size * (st.capStyle === "slab" ? 1.45 : 0.85)) / UNITS_PER_EM;
     for (let k = 0; k + 2 < st.pts.length; k += 3) {
       const fx = st.pts[k]!;
       const fy = st.pts[k + 1]!;
@@ -283,9 +864,67 @@ export function hasInk(strokes: Stroke[]): boolean {
   return strokesToPotraceTile(strokes, 96, RASTER_BORDER_PAD).tile.some((v) => v < 128);
 }
 
+const round5 = (v: number) => Math.round(v * 100000) / 100000;
+
 /** Rounds stroke points so saved projects stay small (≈0.1 font unit precision). */
 export function compactStroke(s: Stroke): Stroke {
-  return { ...s, pts: s.pts.map((v) => Math.round(v * 10000) / 10000) };
+  const pts = s.pts.map((v) => Math.round(v * 10000) / 10000);
+  if (!s.quickShape) return { ...s, pts };
+  const qs =
+    s.quickShape.type === "line"
+      ? {
+          type: "line" as const,
+          x1: round5(s.quickShape.x1),
+          y1: round5(s.quickShape.y1),
+          x2: round5(s.quickShape.x2),
+          y2: round5(s.quickShape.y2),
+          ...(s.quickShape.serifBracket ? { serifBracket: s.quickShape.serifBracket } : null),
+          ...(s.quickShape.startCap ? { startCap: s.quickShape.startCap } : null),
+          ...(s.quickShape.endCap ? { endCap: s.quickShape.endCap } : null),
+          ...(s.quickShape.startBracket ? { startBracket: s.quickShape.startBracket } : null),
+          ...(s.quickShape.endBracket ? { endBracket: s.quickShape.endBracket } : null),
+        }
+      : s.quickShape.type === "polyline"
+        ? {
+            type: "polyline" as const,
+            points: s.quickShape.points.map((pt) => ({ x: round5(pt.x), y: round5(pt.y) })),
+            widths: s.quickShape.widths.slice(),
+            cornerStyle: s.quickShape.cornerStyle,
+            ...(s.quickShape.cornerStyles ? { cornerStyles: s.quickShape.cornerStyles.slice() } : null),
+            ...(s.quickShape.serifBracket ? { serifBracket: s.quickShape.serifBracket } : null),
+            ...(s.quickShape.startCap ? { startCap: s.quickShape.startCap } : null),
+            ...(s.quickShape.endCap ? { endCap: s.quickShape.endCap } : null),
+            ...(s.quickShape.startBracket ? { startBracket: s.quickShape.startBracket } : null),
+            ...(s.quickShape.endBracket ? { endBracket: s.quickShape.endBracket } : null),
+            ...(s.quickShape.filled ? { filled: true } : null),
+          }
+        : s.quickShape.type === "bezierPath"
+          ? {
+              type: "bezierPath" as const,
+              closed: s.quickShape.closed,
+              ...(s.quickShape.cornerStyle ? { cornerStyle: s.quickShape.cornerStyle } : null),
+              nodes: s.quickShape.nodes.map((n) => ({
+                x: round5(n.x),
+                y: round5(n.y),
+                ...(n.inX !== undefined && n.inY !== undefined ? { inX: round5(n.inX), inY: round5(n.inY) } : null),
+                ...(n.outX !== undefined && n.outY !== undefined ? { outX: round5(n.outX), outY: round5(n.outY) } : null),
+                ...(n.width !== undefined ? { width: n.width } : null),
+                ...(n.terminalStyle ? { terminalStyle: n.terminalStyle } : null),
+                ...(n.cornerStyle ? { cornerStyle: n.cornerStyle } : null),
+              })),
+            }
+          : {
+              type: "ellipse" as const,
+              cx: round5(s.quickShape.cx),
+              cy: round5(s.quickShape.cy),
+              rx: round5(s.quickShape.rx),
+              ry: round5(s.quickShape.ry),
+              rotation: round5(s.quickShape.rotation),
+              ...(s.quickShape.contrast !== undefined ? { contrast: s.quickShape.contrast } : null),
+              ...(s.quickShape.stressDeg ? { stressDeg: s.quickShape.stressDeg } : null),
+              ...(s.quickShape.filled ? { filled: true } : null),
+            };
+  return { ...s, pts, quickShape: qs };
 }
 
 /** Paints strokes onto a canvas of `px` CSS pixels square (already scaled for device pixel ratio). */

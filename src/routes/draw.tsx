@@ -3,22 +3,29 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   ArrowRight,
   Brush,
+  Check,
   ChevronLeft,
   ChevronRight,
   Eraser,
   Eye,
   Feather,
+  Highlighter,
   Lasso,
   ListChecks,
+  MousePointer2,
   PanelRightClose,
   PanelRightOpen,
+  Pencil,
   PenLine,
+  Plus,
   Redo2,
   SkipForward,
   SlidersHorizontal,
   Trash2,
   Undo2,
+  X,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -28,7 +35,9 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { CharacterSheet, isDrawn } from "@/components/typecraft/CharacterSheet";
+import { CaliperControls, FlatNibAngleSlider, QuickShapeDelaySlider } from "@/components/typecraft/CaliperControls";
 import { DrawPad, type DrawTool } from "@/components/typecraft/DrawPad";
+import { NodeStylePanel, type NodeInspectorData } from "@/components/typecraft/NodeStylePopup";
 import { InstallProfileButton } from "@/components/typecraft/InstallProfileButton";
 import { Loading } from "@/components/typecraft/EmptyProject";
 import { CHARSETS, formatCodepoint } from "@/lib/typecraft/charsets";
@@ -50,7 +59,16 @@ import {
   LASSO_THRESHOLD_MIN,
   type CloseMode,
 } from "@/lib/typecraft/lasso";
-import { LAZY_RADIUS_MAX, LAZY_RADIUS_MIN, usePenSettings } from "@/lib/typecraft/penSettings";
+import {
+  LAZY_RADIUS_MAX,
+  LAZY_RADIUS_MIN,
+  usePenSettings,
+  type CapStyle,
+  type CornerStyle,
+  type EdgeTemplateId,
+  type PenStyle,
+  type SerifBracketStyle,
+} from "@/lib/typecraft/penSettings";
 
 export const Route = createFileRoute("/draw")({
   validateSearch: (s: Record<string, unknown>): { c?: string } => (typeof s["c"] === "string" ? { c: s["c"] } : {}),
@@ -70,18 +88,29 @@ export const Route = createFileRoute("/draw")({
 function DrawPage() {
   const hydrated = useProject((s) => s.hydrated);
   const charsetIds = useProject((s) => s.charsetIds);
+  const customCharsets = useProject((s) => s.customCharsets);
   const extraChars = useProject((s) => s.extraChars);
   const glyphs = useProject((s) => s.glyphs);
   const metrics = useProject((s) => s.metrics);
   const setCharsets = useProject((s) => s.setCharsets);
+  const addCustomCharset = useProject((s) => s.addCustomCharset);
+  const updateCustomCharset = useProject((s) => s.updateCustomCharset);
+  const deleteCustomCharset = useProject((s) => s.deleteCustomCharset);
   const search = Route.useSearch();
   const navigate = useNavigate({ from: "/draw" });
-  const layout = useMemo(() => buildTemplateLayout(charsetIds, extraChars), [charsetIds, extraChars]);
+  const layout = useMemo(
+    () => buildTemplateLayout(charsetIds, extraChars, "print", customCharsets),
+    [charsetIds, extraChars, customCharsets],
+  );
   const slots = layout.slots;
 
   const [selId, setSelId] = useState<string | null>(null);
   const [filter, setFilter] = useState<string>("all");
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [newSetName, setNewSetName] = useState("");
+  const [newSetChars, setNewSetChars] = useState("");
+  const [editingSetId, setEditingSetId] = useState<string | null>(null);
+  const [editingSetTitle, setEditingSetTitle] = useState("");
 
   // Open the right sheet panel automatically on wide desktop screens while leaving iPad canvases maximized.
   useEffect(() => {
@@ -101,6 +130,8 @@ function DrawPage() {
     setStabilization,
     penStyle,
     setPenStyle,
+    nibAngle,
+    setNibAngle,
     lassoCloseMode,
     setLassoCloseMode,
     lassoThreshold,
@@ -111,6 +142,16 @@ function DrawPage() {
     setLazyEnabled,
     lazyRadius,
     setLazyRadius,
+    quickShapeEnabled,
+    setQuickShapeEnabled,
+    quickShapeHoldMs,
+    setQuickShapeHoldMs,
+    capStyle,
+    setCapStyle,
+    cornerStyle,
+    setCornerStyle,
+    serifBracket,
+    applyEdgeTemplate,
   } = usePenSettings();
   const [pencilOnly, setPencilOnly] = useState(false);
   const [ghost, setGhost] = useState(true);
@@ -154,13 +195,19 @@ function DrawPage() {
 
   const sets = useMemo(
     () =>
-      CHARSETS.filter((c) => charsetIds.includes(c.id)).concat(
-        extraChars.trim() ? [{ id: "custom", title: "Extra", script: "Latin" as const, description: "", chars: [] }] : [],
-      ),
-    [charsetIds, extraChars],
+      CHARSETS.filter((c) => charsetIds.includes(c.id))
+        .concat(
+          customCharsets
+            .filter((c) => charsetIds.includes(c.id))
+            .map((c) => ({ id: c.id, title: c.title, script: "Latin" as const, description: "", chars: [] })),
+        )
+        .concat(
+          extraChars.trim() ? [{ id: "custom", title: "Extra", script: "Latin" as const, description: "", chars: [] }] : [],
+        ),
+    [charsetIds, customCharsets, extraChars],
   );
   const shown = filter === "all" ? slots : slots.filter((s) => s.setId === filter);
-  const slot = slots.find((s) => s.id === selId) ?? null;
+  const slot = slots.find((s) => s.id === selId) ?? slots[0] ?? null;
   const idx = slot ? slots.indexOf(slot) : -1;
   const drawnCount = slots.filter((s) => isDrawn(glyphs[s.id])).length;
   const go = (d: number) => {
@@ -223,6 +270,8 @@ function DrawPage() {
       setTool={setTool}
       penStyle={penStyle}
       setPenStyle={setPenStyle}
+      nibAngle={nibAngle}
+      setNibAngle={setNibAngle}
       lassoCloseMode={lassoCloseMode}
       setLassoCloseMode={setLassoCloseMode}
       lassoThreshold={lassoThreshold}
@@ -233,6 +282,16 @@ function DrawPage() {
       setLazyEnabled={setLazyEnabled}
       lazyRadius={lazyRadius}
       setLazyRadius={setLazyRadius}
+      quickShapeEnabled={quickShapeEnabled}
+      setQuickShapeEnabled={setQuickShapeEnabled}
+      quickShapeHoldMs={quickShapeHoldMs}
+      setQuickShapeHoldMs={setQuickShapeHoldMs}
+      capStyle={capStyle}
+      setCapStyle={setCapStyle}
+      cornerStyle={cornerStyle}
+      setCornerStyle={setCornerStyle}
+      serifBracket={serifBracket}
+      applyEdgeTemplate={applyEdgeTemplate}
       brush={brush}
       setBrush={setBrush}
       smooth={smooth}
@@ -275,14 +334,133 @@ function DrawPage() {
                     <PopoverTrigger asChild>
                       <Button size="sm" variant="outline"><ListChecks /> Sets</Button>
                     </PopoverTrigger>
-                    <PopoverContent align="end" className="w-72 space-y-1 p-2">
+                    <PopoverContent align="end" className="scrollbar-thin max-h-[75dvh] w-80 space-y-3 overflow-y-auto overscroll-contain p-2.5">
+                      <div className="space-y-2 border-b pb-2.5">
+                        <p className="px-1 font-mono text-[0.68rem] uppercase tracking-widest text-muted-foreground">
+                          Custom sets
+                        </p>
+                        {customCharsets.length > 0 && (
+                          <div className="space-y-1">
+                            {customCharsets.map((cs) => {
+                              const charLen = Array.from(cs.chars).length;
+                              return (
+                                <div key={cs.id} className="flex items-center gap-1 rounded-md px-1 hover:bg-accent/50">
+                                  {editingSetId === cs.id ? (
+                                    <form
+                                      className="flex flex-1 items-center gap-1 py-1"
+                                      onSubmit={(e) => {
+                                        e.preventDefault();
+                                        if (!editingSetTitle.trim()) return;
+                                        updateCustomCharset(cs.id, { title: editingSetTitle });
+                                        setEditingSetId(null);
+                                        toast.success("Custom set renamed");
+                                      }}
+                                    >
+                                      <Input
+                                        value={editingSetTitle}
+                                        onChange={(e) => setEditingSetTitle(e.target.value)}
+                                        maxLength={40}
+                                        aria-label={`Rename ${cs.title}`}
+                                        className="h-8 flex-1 text-xs"
+                                        autoFocus
+                                      />
+                                      <Button size="icon" type="submit" className="size-8 shrink-0" aria-label="Save set name"><Check className="size-3.5" /></Button>
+                                      <Button size="icon" type="button" variant="ghost" className="size-8 shrink-0" onClick={() => setEditingSetId(null)} aria-label="Cancel rename"><X className="size-3.5" /></Button>
+                                    </form>
+                                  ) : (
+                                    <>
+                                      <label className="flex min-h-10 min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-1">
+                                        <Checkbox
+                                          checked={charsetIds.includes(cs.id)}
+                                          onCheckedChange={(v) => toggleSet(cs.id, v === true)}
+                                        />
+                                        <span className="truncate text-sm">{cs.title}</span>
+                                        <span className="ml-auto font-mono text-xs text-muted-foreground">{charLen}</span>
+                                      </label>
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="ghost"
+                                        className="size-8 shrink-0 text-muted-foreground"
+                                        aria-label={`Rename custom set ${cs.title}`}
+                                        onClick={() => {
+                                          setEditingSetId(cs.id);
+                                          setEditingSetTitle(cs.title);
+                                        }}
+                                      >
+                                        <Pencil className="size-3.5" />
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="ghost"
+                                        className="size-8 shrink-0 text-muted-foreground hover:text-destructive"
+                                        aria-label={`Delete custom set ${cs.title}`}
+                                        onClick={() => {
+                                          deleteCustomCharset(cs.id);
+                                          if (filter === cs.id) setFilter("all");
+                                          toast.success(`Deleted "${cs.title}"`);
+                                        }}
+                                      >
+                                        <Trash2 className="size-3.5" />
+                                      </Button>
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <form
+                          className="space-y-1.5 rounded-md border bg-muted/30 p-2"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const cleanName = newSetName.trim();
+                            const cleanChars = Array.from(newSetChars).filter((ch) => (ch.codePointAt(0) ?? 0) > 0x20).join("");
+                            if (!cleanName) {
+                              toast.error("Enter a name for the custom set");
+                              return;
+                            }
+                            if (!cleanChars) {
+                              toast.error("Enter at least one character");
+                              return;
+                            }
+                            const created = addCustomCharset(cleanName, cleanChars);
+                            setNewSetName("");
+                            setNewSetChars("");
+                            setFilter(created.id);
+                            toast.success(`Added "${created.title}"`);
+                          }}
+                        >
+                          <Input
+                            value={newSetName}
+                            onChange={(e) => setNewSetName(e.target.value)}
+                            maxLength={40}
+                            placeholder="Custom set name (e.g. Symbols)"
+                            aria-label="Custom set name"
+                            className="h-8 text-xs"
+                          />
+                          <div className="flex gap-1.5">
+                            <Input
+                              value={newSetChars}
+                              onChange={(e) => setNewSetChars(e.target.value)}
+                              placeholder="Characters (e.g. €£₹ñ★)"
+                              aria-label="Custom set characters"
+                              className="h-8 flex-1 text-xs"
+                            />
+                            <Button type="submit" size="sm" className="h-8 shrink-0 gap-1 px-2.5 text-xs">
+                              <Plus className="size-3.5" /> Add
+                            </Button>
+                          </div>
+                        </form>
+                      </div>
                       {(["Latin", "Tamil"] as const).map((script) => (
                         <div key={script} className="space-y-1">
                           <p className="px-2 pt-1 font-mono text-[0.68rem] uppercase tracking-widest text-muted-foreground">
                             {script === "Latin" ? "English" : "Tamil"}
                           </p>
                           {CHARSETS.filter((c) => c.script === script).map((c) => (
-                            <label key={c.id} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-md px-2 hover:bg-accent">
+                            <label key={c.id} className="flex min-h-10 cursor-pointer items-center gap-3 rounded-md px-2 hover:bg-accent">
                               <Checkbox checked={charsetIds.includes(c.id)} onCheckedChange={(v) => toggleSet(c.id, v === true)} />
                               <span className="flex-1 text-sm">{c.title}</span>
                               <span className="font-mono text-xs text-muted-foreground">{c.chars.length}</span>
@@ -315,8 +493,10 @@ type WorkspaceProps = {
   metrics: Metrics;
   tool: DrawTool;
   setTool: (t: DrawTool) => void;
-  penStyle: "pen" | "brush" | "calligraphy";
-  setPenStyle: (style: "pen" | "brush" | "calligraphy") => void;
+  penStyle: PenStyle;
+  setPenStyle: (style: PenStyle) => void;
+  nibAngle: number;
+  setNibAngle: (deg: number) => void;
   lassoCloseMode: CloseMode;
   setLassoCloseMode: (m: CloseMode) => void;
   lassoThreshold: number;
@@ -327,6 +507,16 @@ type WorkspaceProps = {
   setLazyEnabled: (b: boolean) => void;
   lazyRadius: number;
   setLazyRadius: (n: number) => void;
+  quickShapeEnabled: boolean;
+  setQuickShapeEnabled: (b: boolean) => void;
+  quickShapeHoldMs: number;
+  setQuickShapeHoldMs: (ms: number) => void;
+  capStyle: CapStyle;
+  setCapStyle: (c: CapStyle) => void;
+  cornerStyle: CornerStyle;
+  setCornerStyle: (c: CornerStyle) => void;
+  serifBracket: SerifBracketStyle;
+  applyEdgeTemplate: (id: EdgeTemplateId) => void;
   brush: number;
   setBrush: (n: number) => void;
   smooth: number;
@@ -363,6 +553,8 @@ function CharacterWorkspace({
   setTool,
   penStyle,
   setPenStyle,
+  nibAngle,
+  setNibAngle,
   lassoCloseMode,
   setLassoCloseMode,
   lassoThreshold,
@@ -373,6 +565,16 @@ function CharacterWorkspace({
   setLazyEnabled,
   lazyRadius,
   setLazyRadius,
+  quickShapeEnabled,
+  setQuickShapeEnabled,
+  quickShapeHoldMs,
+  setQuickShapeHoldMs,
+  capStyle,
+  setCapStyle,
+  cornerStyle,
+  setCornerStyle,
+  serifBracket,
+  applyEdgeTemplate,
   brush,
   setBrush,
   smooth,
@@ -401,9 +603,21 @@ function CharacterWorkspace({
   drawer,
 }: WorkspaceProps) {
   const [strokes, setStrokes] = useState<Stroke[]>(() => glyph?.strokes ?? []);
-  const [redo, setRedo] = useState<Stroke[]>([]);
+  const [undoStack, setUndoStack] = useState<Stroke[][]>([]);
+  const [redoStack, setRedoStack] = useState<Stroke[][]>([]);
+  const strokesRef = useRef(strokes);
+  strokesRef.current = strokes;
+  const undoStackRef = useRef(undoStack);
+  undoStackRef.current = undoStack;
+  const redoStackRef = useRef(redoStack);
+  redoStackRef.current = redoStack;
+  const [nodeInspector, setNodeInspector] = useState<NodeInspectorData | null>(null);
   const pending = useRef<{ t: ReturnType<typeof setTimeout>; list: Stroke[] } | null>(null);
   const scanned = !!glyph?.source && !glyph.strokes;
+
+  useEffect(() => {
+    setNodeInspector(null);
+  }, [slot.id]);
   const underlay = useMemo(
     () => (scanned && glyph?.source && !strokes.length ? tileToDataUrl(glyph.source) : null),
     [scanned, glyph?.source, strokes.length],
@@ -430,7 +644,15 @@ function CharacterWorkspace({
   useEffect(() => flush, [flush]);
 
   const update = useCallback(
-    (list: Stroke[]) => {
+    (list: Stroke[], pushStage = false) => {
+      if (pushStage) {
+        const nextUndo = [...undoStackRef.current.slice(-59), strokesRef.current];
+        undoStackRef.current = nextUndo;
+        redoStackRef.current = [];
+        setUndoStack(nextUndo);
+        setRedoStack([]);
+      }
+      strokesRef.current = list;
       setStrokes(list);
       if (pending.current) clearTimeout(pending.current.t);
       pending.current = { list, t: setTimeout(flush, 350) };
@@ -439,18 +661,38 @@ function CharacterWorkspace({
   );
 
   const undo = useCallback(() => {
-    const last = strokes[strokes.length - 1];
-    if (!last) return;
-    setRedo((r) => [...r, last]);
-    update(strokes.slice(0, -1));
-  }, [strokes, update]);
+    const stack = undoStackRef.current;
+    const cur = strokesRef.current;
+    if (stack.length > 0) {
+      const prev = stack[stack.length - 1]!;
+      const nextUndo = stack.slice(0, -1);
+      const nextRedo = [...redoStackRef.current, cur];
+      undoStackRef.current = nextUndo;
+      redoStackRef.current = nextRedo;
+      setUndoStack(nextUndo);
+      setRedoStack(nextRedo);
+      update(prev, false);
+      return;
+    }
+    if (!cur.length) return;
+    const nextRedo = [...redoStackRef.current, cur];
+    redoStackRef.current = nextRedo;
+    setRedoStack(nextRedo);
+    update(cur.slice(0, -1), false);
+  }, [update]);
 
   const redoOne = useCallback(() => {
-    const s = redo[redo.length - 1];
-    if (!s) return;
-    setRedo((r) => r.slice(0, -1));
-    update([...strokes, s]);
-  }, [redo, strokes, update]);
+    const r = redoStackRef.current;
+    if (!r.length) return;
+    const next = r[r.length - 1]!;
+    const nextRedo = r.slice(0, -1);
+    const nextUndo = [...undoStackRef.current.slice(-59), strokesRef.current];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = nextRedo;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
+    update(next, false);
+  }, [update]);
 
   const saveAndNavigate = useCallback(
     (direction: "prev" | "next" | "nextEmpty") => {
@@ -472,7 +714,8 @@ function CharacterWorkspace({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || (e.target as HTMLElement)?.closest("input, textarea, select, button, [role=slider], [contenteditable]")) return;
+      const target = e.target as Partial<HTMLElement> | null;
+      if (e.defaultPrevented || (typeof target?.closest === "function" && target.closest("input, textarea, select, button, [role=slider], [contenteditable]"))) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         if (e.shiftKey) redoOne();
@@ -490,6 +733,8 @@ function CharacterWorkspace({
         setTool("eraser");
       } else if (e.key === "p" && !e.metaKey && !e.ctrlKey) {
         setTool("pen");
+      } else if (e.key === "a" && !e.metaKey && !e.ctrlKey) {
+        setTool("select");
       } else if (e.key === "l" && !e.metaKey && !e.ctrlKey) {
         setTool("lasso");
       }
@@ -506,8 +751,11 @@ function CharacterWorkspace({
     <div className="space-y-2.5">
       <div className="space-y-1">
         <div className="flex justify-between text-xs"><span className="font-medium">Nib</span><span className="font-mono tabular-nums text-muted-foreground">{brush} u</span></div>
-        <Slider value={[brush]} min={BRUSH_MIN} max={BRUSH_MAX} step={5} onValueChange={([v]) => v !== undefined && setBrush(v)} aria-label="Nib size" />
+        <Slider value={[brush]} min={BRUSH_MIN} max={BRUSH_MAX} step={1} onValueChange={([v]) => v !== undefined && setBrush(v)} aria-label="Nib size" />
       </div>
+      {tool === "pen" && penStyle === "flat" && (
+        <FlatNibAngleSlider angle={nibAngle} onAngleChange={setNibAngle} />
+      )}
       <div className="space-y-1">
         <div className="flex justify-between text-xs"><span className="font-medium">Smoothing</span><span className="font-mono tabular-nums text-muted-foreground">{Math.round(smooth * 100)}%</span></div>
         <Slider value={[smooth]} min={0} max={1} step={0.05} onValueChange={([v]) => v !== undefined && setSmooth(v)} aria-label="Smoothing" />
@@ -525,6 +773,9 @@ function CharacterWorkspace({
           <div className="flex justify-between text-[0.7rem]"><span className="font-medium text-muted-foreground">Tether radius</span><span className="font-mono tabular-nums text-muted-foreground">{lazyRadius} u</span></div>
           <Slider value={[lazyRadius]} min={LAZY_RADIUS_MIN} max={LAZY_RADIUS_MAX} step={5} onValueChange={([v]) => v !== undefined && setLazyRadius(v)} aria-label="Rubber band tether radius" />
         </div>
+      )}
+      {quickShapeEnabled && (
+        <QuickShapeDelaySlider holdMs={quickShapeHoldMs} onHoldMsChange={setQuickShapeHoldMs} />
       )}
       {tool === "lasso" && (
         <div className="space-y-2 rounded-md border bg-muted/30 p-2">
@@ -679,7 +930,7 @@ function CharacterWorkspace({
           className="scrollbar-thin flex w-14 sm:w-16 md:w-56 flex-none flex-col justify-between gap-2 overflow-y-auto overscroll-contain border-r bg-card/60 p-1.5 sm:p-2 backdrop-blur"
         >
           <div className="space-y-2.5">
-            {/* Primary Tool Selectors (Pen, Eraser [moved from inside canvas], Lasso Fill) */}
+            {/* Primary Tool Selectors (Pen, Select, Eraser, Lasso Fill) */}
             <div className="flex flex-col gap-1" role="group" aria-label="Tool">
               <Button
                 type="button"
@@ -692,6 +943,18 @@ function CharacterWorkspace({
               >
                 <PenLine className="size-4 shrink-0" />
                 <span className="hidden md:inline text-sm">Pen</span>
+              </Button>
+              <Button
+                type="button"
+                variant={tool === "select" ? "default" : "outline"}
+                className="h-10 w-full justify-center md:justify-start gap-2 px-0 md:px-2.5 touch-manipulation"
+                onClick={() => setTool("select")}
+                aria-pressed={tool === "select"}
+                aria-label="Select & Edit Nodes"
+                title="Select Tool (A): Tap stroke corners or endpoints to edit Sans / Serif / Slab & thickness"
+              >
+                <MousePointer2 className="size-4 shrink-0" />
+                <span className="hidden md:inline text-sm">Select</span>
               </Button>
               <Button
                 type="button"
@@ -721,23 +984,49 @@ function CharacterWorkspace({
             </div>
 
             {/* Pen Styles */}
+            {tool === "select" && (
+              <div className="hidden md:block">
+                {nodeInspector ? (
+                  <NodeStylePanel {...nodeInspector} />
+                ) : (
+                  <p className="rounded-md border border-dashed px-2.5 py-2 text-[0.7rem] text-muted-foreground">
+                    Tap any corner or endpoint pin on the grid to edit it here.
+                  </p>
+                )}
+              </div>
+            )}
+
             <ToggleGroup
               type="single"
               value={tool === "pen" ? penStyle : ""}
               onValueChange={(v) => {
-                if (v === "pen" || v === "brush" || v === "calligraphy") {
+                if (v === "pen" || v === "brush" || v === "calligraphy" || v === "flat") {
                   setPenStyle(v);
                   setTool("pen");
                 }
               }}
               variant="outline"
               aria-label="Pen style"
-              className="grid w-full grid-cols-1 gap-1 md:grid-cols-3"
+              className="grid w-full grid-cols-1 gap-1 md:grid-cols-4"
             >
               <ToggleGroupItem value="pen" className="h-9 px-1" aria-label="Round pen" title="Round pen"><PenLine className="size-4" /></ToggleGroupItem>
               <ToggleGroupItem value="brush" className="h-9 px-1" aria-label="Brush pen" title="Brush pen"><Brush className="size-4" /></ToggleGroupItem>
               <ToggleGroupItem value="calligraphy" className="h-9 px-1" aria-label="Calligraphy pen" title="Calligraphy pen"><Feather className="size-4" /></ToggleGroupItem>
+              <ToggleGroupItem value="flat" className="h-9 px-1" aria-label="Flat tip pen" title="Flat tip pen (adjustable angle)"><Highlighter className="size-4" /></ToggleGroupItem>
             </ToggleGroup>
+
+            {/* QuickShape & Pre-Template Font Edges */}
+            <CaliperControls
+              quickShapeEnabled={quickShapeEnabled}
+              quickShapeHoldMs={quickShapeHoldMs}
+              onQuickShapeChange={setQuickShapeEnabled}
+              capStyle={capStyle}
+              onCapStyleChange={setCapStyle}
+              cornerStyle={cornerStyle}
+              onCornerStyleChange={setCornerStyle}
+              serifBracket={serifBracket}
+              onApplyEdgeTemplate={applyEdgeTemplate}
+            />
 
             {/* Narrow Viewport Compact Settings Popover (< md) */}
             <div className="border-t pt-2 md:hidden flex flex-col items-center gap-1">
@@ -746,15 +1035,16 @@ function CharacterWorkspace({
                   <Button
                     type="button"
                     size="icon"
-                    variant="outline"
-                    className="size-10 touch-manipulation"
+                    variant={tool === "select" && nodeInspector ? "secondary" : "outline"}
+                    className={cn("size-10 touch-manipulation", tool === "select" && nodeInspector && "ring-2 ring-primary/40")}
                     aria-label="Stroke and stabilizer settings"
-                    title="Nib, smoothing & stabilizer settings"
+                    title={tool === "select" && nodeInspector ? nodeInspector.title : "Nib, smoothing & stabilizer settings"}
                   >
                     <SlidersHorizontal className="size-4" />
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent side="right" align="start" className="w-64 p-3">
+                <PopoverContent side="right" align="start" className="w-64 p-3 space-y-2.5">
+                  {tool === "select" && nodeInspector && <NodeStylePanel {...nodeInspector} />}
                   {penTuningControls}
                 </PopoverContent>
               </Popover>
@@ -774,9 +1064,9 @@ function CharacterWorkspace({
               variant="outline"
               className="h-10 w-full md:flex-1 touch-manipulation"
               onClick={undo}
-              disabled={!strokes.length}
+              disabled={!strokes.length && !undoStack.length}
               aria-label="Undo"
-              title="Undo (Ctrl/Cmd+Z)"
+              title="Undo (Ctrl/Cmd+Z · Finger double-tap)"
             >
               <Undo2 className="size-4" />
             </Button>
@@ -786,7 +1076,7 @@ function CharacterWorkspace({
               variant="outline"
               className="h-10 w-full md:flex-1 touch-manipulation"
               onClick={redoOne}
-              disabled={!redo.length}
+              disabled={!redoStack.length}
               aria-label="Redo"
               title="Redo (Ctrl/Cmd+Shift+Z)"
             >
@@ -797,7 +1087,7 @@ function CharacterWorkspace({
               size="icon"
               variant="outline"
               className="h-10 w-full md:flex-1 touch-manipulation"
-              onClick={() => { setRedo([]); update([]); }}
+              onClick={() => update([], true)}
               disabled={!strokes.length && !glyph?.source}
               aria-label="Clear character"
               title="Clear character"
@@ -826,17 +1116,26 @@ function CharacterWorkspace({
                 <DrawPad
                   className="h-full w-full"
                   strokes={strokes}
-                  onStroke={(s) => { setRedo([]); update([...strokes, s]); }}
+                  onStroke={(s) => update([...strokesRef.current, s], true)}
+                  onReplaceStrokes={(next) => update(next, true)}
                   tool={tool}
                   brush={brush}
                   smooth={smooth}
                   stabilization={stabilization}
                   penStyle={penStyle}
+                  nibAngle={nibAngle}
                   lassoCloseMode={lassoCloseMode}
                   lassoThreshold={lassoThreshold}
                   lassoErase={lassoErase}
                   lazyEnabled={lazyEnabled}
                   lazyRadius={lazyRadius}
+                  quickShapeEnabled={quickShapeEnabled}
+                  quickShapeHoldMs={quickShapeHoldMs}
+                  caliperMode="off"
+                  capStyle={capStyle}
+                  cornerStyle={cornerStyle}
+                  onCornerStyleChange={setCornerStyle}
+                  serifBracket={serifBracket}
                   pencilOnly={pencilOnly}
                   onPencil={() => !pencilOnly && setPencilOnly(true)}
                   metrics={metrics}
@@ -851,6 +1150,7 @@ function CharacterWorkspace({
                   onToggleTool={() => setTool(tool === "pen" ? "eraser" : "pen")}
                   onSwipePrev={() => saveAndNavigate("prev")}
                   onSwipeNext={() => saveAndNavigate("next")}
+                  onNodeInspectorChange={setNodeInspector}
                 />
               </div>
               <Button

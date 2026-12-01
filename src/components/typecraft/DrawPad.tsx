@@ -1,31 +1,72 @@
 // Square Apple Pencil / touch / mouse drawing surface spanning the whole em, with the project's metric guides.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toSvgD, type Contour } from "@/lib/typecraft/contours";
-import { CANVAS_HEADROOM, CANVAS_SIDE_PAD, compactStroke, nibWidth, paintStroke, paintStrokes, unitsToPadY, type Stroke } from "@/lib/typecraft/drawing";
+import {
+  CANVAS_HEADROOM,
+  CANVAS_SIDE_PAD,
+  compactStroke,
+  nibWidth,
+  paintStroke,
+  paintStrokes,
+  unitsToPadY,
+  type CaliperMode,
+  type CapStyle,
+  type CornerStyle,
+  type SerifBracketStyle,
+  type Stroke,
+} from "@/lib/typecraft/drawing";
 import type { Metrics } from "@/lib/typecraft/font";
 import { TILE_ASCENDER, UNITS_PER_EM } from "@/lib/typecraft/trace";
 import { cn } from "@/lib/utils";
 import { FittedGlyphGuide } from "./FittedGlyphGuide";
+import type { NodeInspectorData } from "./NodeStylePopup";
 import { DEFAULT_LASSO_THRESHOLD, resolveLasso, type CloseMode, type Point } from "@/lib/typecraft/lasso";
 import { createLazyTether, stepLazyTether, type LazyTetherState } from "@/lib/typecraft/lazyTether";
 import { latinLigatureByText } from "@/lib/typecraft/ligatures";
 import { isSharpCorner, stabilizePencilSample, type PencilSample } from "@/lib/typecraft/pencilInput";
+import {
+  findCornerJoinTarget,
+  fitEllipse,
+  fitStraightLine,
+  generateStyledQuickShapeStroke,
+  HOLD_DELAY_MS,
+  joinLineToStrokes,
+  listQuickShapePins,
+  MAX_JITTER_RADIUS,
+  snapLineAngle,
+  updatePolylineCornerStyle,
+  updateQuickShapePin,
+  type QuickShapePin,
+  type StrokePoint,
+} from "@/lib/typecraft/quickShape";
 
-export type DrawTool = "pen" | "eraser" | "lasso";
+export type DrawTool = "pen" | "eraser" | "lasso" | "select";
 
 type Props = {
   strokes: Stroke[];
   onStroke: (s: Stroke) => void;
+  onReplaceStrokes?: (next: Stroke[]) => void;
   tool: DrawTool;
   brush: number;
   smooth: number;
   stabilization?: number;
   penStyle?: Stroke["penStyle"];
+  nibAngle?: number;
   lassoCloseMode?: CloseMode;
   lassoThreshold?: number;
   lassoErase?: boolean;
   lazyEnabled?: boolean;
   lazyRadius?: number;
+  quickShapeEnabled?: boolean;
+  quickShapeHoldMs?: number;
+  caliperMode?: CaliperMode;
+  caliperStemWidth?: number;
+  caliperBarWidth?: number;
+  caliperStressDeg?: number;
+  capStyle?: CapStyle;
+  cornerStyle?: CornerStyle;
+  onCornerStyleChange?: (c: CornerStyle) => void;
+  serifBracket?: SerifBracketStyle;
   pencilOnly: boolean;
   onPencil: () => void;
   metrics: Metrics;
@@ -40,6 +81,7 @@ type Props = {
   onToggleTool?: (() => void) | undefined;
   onSwipePrev?: (() => void) | undefined;
   onSwipeNext?: (() => void) | undefined;
+  onNodeInspectorChange?: ((inspector: NodeInspectorData | null) => void) | undefined;
   className?: string;
 };
 
@@ -48,19 +90,95 @@ const PAD_X0 = -CANVAS_SIDE_PAD;
 const PAD_Y0 = -CANVAS_HEADROOM;
 const PAD_SPAN = U + CANVAS_HEADROOM; // 1120 × 1120 square viewport giving +120u ascender headroom (>200u above capHeight)
 
+type SnappedShapeState =
+  | {
+      kind: "line";
+      anchor: StrokePoint;
+      end: StrokePoint;
+      snappedAxis: "horizontal" | "vertical" | null;
+      angleRad: number;
+      sourcePts: StrokePoint[];
+      joinedAnchor?: boolean;
+      joinedEnd?: boolean;
+    }
+  | {
+      kind: "ellipse";
+      cx: number;
+      cy: number;
+      baseRx: number;
+      baseRy: number;
+      rx: number;
+      ry: number;
+      rotation: number;
+      isCircle: boolean;
+      sourcePts: StrokePoint[];
+    };
+
+type ActiveStrokeState = {
+  id: number;
+  type: string;
+  stroke: Stroke;
+  rect: DOMRect;
+  sample: PencilSample | null;
+  prevSample: PencilSample | null;
+  tether: LazyTetherState | null;
+  stabilization: number;
+  ink: string;
+  holdTimer: ReturnType<typeof setTimeout> | null;
+  holdAnchor: { x: number; y: number };
+  snapped: SnappedShapeState | null;
+};
+
+const QUICKSHAPE_DRIFT_PX = MAX_JITTER_RADIUS;
+
+function isClosedFreehandLoop(pts: number[], closeTol: number): boolean {
+  const n = Math.floor(pts.length / 3);
+  if (n < 4) return false;
+  const x0 = pts[0]!;
+  const y0 = pts[1]!;
+  const xEnd = pts[(n - 1) * 3]!;
+  const yEnd = pts[(n - 1) * 3 + 1]!;
+  if (Math.hypot(xEnd - x0, yEnd - y0) > closeTol) return false;
+
+  let arc = 0;
+  let minX = x0, maxX = x0, minY = y0, maxY = y0;
+  for (let i = 1; i < n; i++) {
+    const px = pts[i * 3]!;
+    const py = pts[i * 3 + 1]!;
+    arc += Math.hypot(px - pts[(i - 1) * 3]!, py - pts[(i - 1) * 3 + 1]!);
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+  }
+  return arc >= 0.14 && maxX - minX >= 0.03 && maxY - minY >= 0.03;
+}
+
 export function DrawPad({
   strokes,
   onStroke,
+  onReplaceStrokes,
   tool,
   brush,
   smooth,
   stabilization = 0.5,
   penStyle = "pen",
+  nibAngle = 30,
   lassoCloseMode = "always",
   lassoThreshold = DEFAULT_LASSO_THRESHOLD,
   lassoErase = false,
   lazyEnabled = false,
   lazyRadius = 45,
+  quickShapeEnabled = true,
+  quickShapeHoldMs = HOLD_DELAY_MS,
+  caliperMode = "off",
+  caliperStemWidth = 60,
+  caliperBarWidth = 20,
+  caliperStressDeg = 0,
+  capStyle = "flat",
+  cornerStyle = "edged",
+  onCornerStyleChange,
+  serifBracket = "unbracketed",
   pencilOnly,
   onPencil,
   metrics,
@@ -75,6 +193,7 @@ export function DrawPad({
   onToggleTool,
   onSwipePrev,
   onSwipeNext,
+  onNodeInspectorChange,
   className,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -84,21 +203,48 @@ export function DrawPad({
   const [view, setView] = useState<{ scale: number; tx: number; ty: number }>({ scale: 1, tx: 0, ty: 0 });
   const viewRef = useRef(view);
   viewRef.current = view;
-  const active = useRef<{
-    id: number;
-    type: string;
-    stroke: Stroke;
-    rect: DOMRect;
-    sample: PencilSample | null;
-    prevSample: PencilSample | null;
-    tether: LazyTetherState | null;
-    stabilization: number;
-    ink: string;
-  } | null>(null);
+  const active = useRef<ActiveStrokeState | null>(null);
   const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [lastJoinedIdx, setLastJoinedIdx] = useState<number | null>(null);
+  const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastPenTap = useRef<{ x: number; y: number; time: number } | null>(null);
+  const lastTouchDotRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const strokesRef = useRef(strokes);
+  strokesRef.current = strokes;
+  const snapConfigRef = useRef({
+    tool,
+    brush,
+    smooth,
+    penStyle,
+    nibAngle,
+    quickShapeEnabled,
+    quickShapeHoldMs,
+    caliperMode,
+    caliperStemWidth,
+    caliperBarWidth,
+    caliperStressDeg,
+    capStyle,
+    cornerStyle,
+    serifBracket,
+  });
+  snapConfigRef.current = {
+    tool,
+    brush,
+    smooth,
+    penStyle,
+    nibAngle,
+    quickShapeEnabled,
+    quickShapeHoldMs,
+    caliperMode,
+    caliperStemWidth,
+    caliperBarWidth,
+    caliperStressDeg,
+    capStyle,
+    cornerStyle,
+    serifBracket,
+  };
 
   const onUndoRef = useRef(onUndo);
   onUndoRef.current = onUndo;
@@ -281,6 +427,74 @@ export function DrawPad({
     }
 
     paintStroke(c, a.stroke, px, a.ink, 0, false);
+    if (snapConfigRef.current.tool === "pen" && !a.stroke.erase && !a.snapped && isClosedFreehandLoop(a.stroke.pts, joinTolerance())) {
+      const nPts = Math.floor(a.stroke.pts.length / 3);
+      c.save();
+      c.fillStyle = a.ink;
+      c.globalAlpha = 0.22;
+      c.beginPath();
+      c.moveTo(a.stroke.pts[0]! * px, a.stroke.pts[1]! * px);
+      for (let i = 1; i < nPts; i++) c.lineTo(a.stroke.pts[i * 3]! * px, a.stroke.pts[i * 3 + 1]! * px);
+      c.closePath();
+      c.fill("nonzero");
+      c.globalAlpha = 1;
+      c.strokeStyle = "rgba(59, 130, 246, 0.9)";
+      c.lineWidth = 2;
+      c.beginPath();
+      c.arc(a.stroke.pts[0]! * px, a.stroke.pts[1]! * px, 7, 0, Math.PI * 2);
+      c.stroke();
+      c.restore();
+    }
+    if (a.snapped) {
+      c.save();
+      c.strokeStyle = "rgba(59, 130, 246, 0.85)";
+      c.fillStyle = "rgba(59, 130, 246, 0.9)";
+      c.lineWidth = 1.5;
+      c.setLineDash([5, 5]);
+      if (a.snapped.kind === "line") {
+        const x1 = a.snapped.anchor.x * px;
+        const y1 = a.snapped.anchor.y * px;
+        const x2 = a.snapped.end.x * px;
+        const y2 = a.snapped.end.y * px;
+        c.beginPath();
+        c.moveTo(x1, y1);
+        c.lineTo(x2, y2);
+        c.stroke();
+        c.setLineDash([]);
+        for (const [hx, hy, joined] of [
+          [x1, y1, !!a.snapped.joinedAnchor],
+          [x2, y2, !!a.snapped.joinedEnd],
+        ] as const) {
+          c.save();
+          if (joined) {
+            c.fillStyle = "rgba(16, 185, 129, 0.95)";
+            c.strokeStyle = "rgba(16, 185, 129, 0.45)";
+            c.lineWidth = 4;
+            c.beginPath();
+            c.arc(hx, hy, 7, 0, Math.PI * 2);
+            c.stroke();
+          }
+          c.beginPath();
+          c.arc(hx, hy, joined ? 4.5 : 4, 0, Math.PI * 2);
+          c.fill();
+          c.restore();
+        }
+      } else {
+        const cx = a.snapped.cx * px;
+        const cy = a.snapped.cy * px;
+        c.beginPath();
+        c.ellipse(cx, cy, a.snapped.rx * px, a.snapped.ry * px, a.snapped.rotation, 0, Math.PI * 2);
+        c.stroke();
+        c.setLineDash([]);
+        c.beginPath();
+        c.moveTo(cx - 5, cy);
+        c.lineTo(cx + 5, cy);
+        c.moveTo(cx, cy - 5);
+        c.lineTo(cx, cy + 5);
+        c.stroke();
+      }
+      c.restore();
+    }
     if (a.tether && a.tether.radius > 0) {
       const tipX = (a.tether.tip.x / U) * px;
       const tipY = (a.tether.tip.y / U) * px;
@@ -310,7 +524,10 @@ export function DrawPad({
     c.restore();
   };
   const schedule = () => { if (!frame.current) frame.current = requestAnimationFrame(paintLive); };
-  useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current); }, []);
+  useEffect(() => () => {
+    if (frame.current) cancelAnimationFrame(frame.current);
+    if (active.current?.holdTimer) clearTimeout(active.current.holdTimer);
+  }, []);
 
   useEffect(() => {
     const c = canvasRef.current;
@@ -348,6 +565,7 @@ export function DrawPad({
     }
 
     let gesture: TouchTracking | null = null;
+    let lastSingleTap: { x: number; y: number; time: number } | null = null;
 
     const pinchMetrics = (touches: TouchList, rect: DOMRect) => {
       const a = touches[0]!;
@@ -380,6 +598,7 @@ export function DrawPad({
       if (count >= 2) {
         // Multi-touch detected! Palm rejection guard: immediately cancel and discard any in-flight touch stroke.
         if (active.current && active.current.type === "touch") {
+          if (active.current.holdTimer) clearTimeout(active.current.holdTimer);
           active.current = null;
           if (frame.current) {
             cancelAnimationFrame(frame.current);
@@ -450,6 +669,7 @@ export function DrawPad({
       if (e.touches.length > gesture.maxCount) {
         gesture.maxCount = e.touches.length;
         if (gesture.maxCount >= 2 && active.current && active.current.type === "touch") {
+          if (active.current.holdTimer) clearTimeout(active.current.holdTimer);
           active.current = null;
           if (frame.current) {
             cancelAnimationFrame(frame.current);
@@ -504,11 +724,31 @@ export function DrawPad({
         const swipeDy = gesture.lastMidY - gesture.startMidY;
 
         if (isTap) {
-          if (count === 2) {
+          if (count === 1) {
+            const now = e.timeStamp || performance.now();
+            if (
+              lastSingleTap &&
+              now - lastSingleTap.time <= 360 &&
+              Math.hypot(gesture.startX - lastSingleTap.x, gesture.startY - lastSingleTap.y) <= 44
+            ) {
+              lastSingleTap = null;
+              e.preventDefault();
+              triggerFeedback("Undo");
+              onUndoRef.current?.();
+              if (lastTouchDotRef.current && now - lastTouchDotRef.current.time <= 450) {
+                lastTouchDotRef.current = null;
+                onUndoRef.current?.();
+              }
+            } else {
+              lastSingleTap = { x: gesture.startX, y: gesture.startY, time: now };
+            }
+          } else if (count === 2) {
+            lastSingleTap = null;
             e.preventDefault();
             triggerFeedback("Undo");
             onUndoRef.current?.();
           } else if (count === 3) {
+            lastSingleTap = null;
             e.preventDefault();
             triggerFeedback("Redo");
             onRedoRef.current?.();
@@ -562,6 +802,127 @@ export function DrawPad({
     ] as const;
   };
 
+  const clearHoldTimer = (a: ActiveStrokeState | null) => {
+    if (a?.holdTimer) {
+      clearTimeout(a.holdTimer);
+      a.holdTimer = null;
+    }
+  };
+
+  const caliperLineWidth = (snappedAxis: "horizontal" | "vertical" | null) => {
+    const cfg = snapConfigRef.current;
+    if (cfg.caliperMode !== "locked") return cfg.brush;
+    return snappedAxis === "horizontal" ? cfg.caliperBarWidth : cfg.caliperStemWidth;
+  };
+
+  const joinTolerance = () => Math.max(0.05, (snapConfigRef.current.brush / U) * 1.4);
+
+  const buildSnappedStroke = (
+    shape: "line" | "ellipse",
+    geometry: { p1: StrokePoint; p2: StrokePoint } | { cx: number; cy: number; rx: number; ry: number; rotation?: number },
+    thickness: number,
+    sourcePts: StrokePoint[],
+    contrastThickness?: number,
+  ) => {
+    const cfg = snapConfigRef.current;
+    return generateStyledQuickShapeStroke(shape, geometry, thickness, sourcePts, {
+      penStyle: cfg.penStyle,
+      nibAngle: cfg.nibAngle,
+      smooth: cfg.smooth,
+      capStyle: cfg.capStyle,
+      ...(contrastThickness !== undefined ? { contrastThickness } : null),
+      ...(cfg.caliperMode === "locked" ? { serifBracket: cfg.serifBracket, stressDeg: cfg.caliperStressDeg } : null),
+    });
+  };
+
+  const trySnapQuickShape = (a: ActiveStrokeState) => {
+    if (active.current !== a || a.snapped) return;
+    const cfg = snapConfigRef.current;
+    if (!cfg.quickShapeEnabled || cfg.tool !== "pen") return;
+    const raw = a.stroke.pts;
+    const count = Math.floor(raw.length / 3);
+    if (count < 3) return;
+    const pts: StrokePoint[] = [];
+    for (let i = 0; i < count; i++) {
+      pts.push({ x: raw[i * 3]!, y: raw[i * 3 + 1]!, pressure: raw[i * 3 + 2]! });
+    }
+    const axisSnapDeg = cfg.caliperMode === "locked" ? 15 : 8;
+    const tol = joinTolerance();
+
+    const line = fitStraightLine(pts, { axisSnapDeg });
+    if (line) {
+      const startPt = pts[0]!;
+      const endPt = pts[pts.length - 1]!;
+      const sameDir = (endPt.x - startPt.x) * (line.p2.x - line.p1.x) + (endPt.y - startPt.y) * (line.p2.y - line.p1.y) >= 0;
+      const orderedPts = sameDir ? pts : pts.slice().reverse();
+      let anchor = sameDir ? line.p1 : line.p2;
+      let end = sameDir ? line.p2 : line.p1;
+      const canJoinCorners = cfg.penStyle === "pen";
+      const anchorHit = canJoinCorners ? findCornerJoinTarget(strokesRef.current, anchor, tol) : null;
+      if (anchorHit) {
+        anchor = { x: anchorHit.x, y: anchorHit.y, pressure: 0.5 };
+      }
+      const endHit = canJoinCorners && !anchorHit ? findCornerJoinTarget(strokesRef.current, end, tol) : null;
+      if (endHit) {
+        end = { x: endHit.x, y: endHit.y, pressure: 0.5 };
+      }
+      const snappedAfterJoin = snapLineAngle(Math.atan2(end.y - anchor.y, end.x - anchor.x), axisSnapDeg);
+      const w = caliperLineWidth(snappedAfterJoin.snappedAxis);
+      a.snapped = {
+        kind: "line",
+        anchor,
+        end,
+        snappedAxis: snappedAfterJoin.snappedAxis,
+        angleRad: snappedAfterJoin.angleRad,
+        sourcePts: orderedPts,
+        joinedAnchor: !!anchorHit,
+        joinedEnd: !!endHit,
+      };
+      a.stroke = buildSnappedStroke("line", { p1: anchor, p2: end }, w, orderedPts);
+      try { navigator.vibrate?.(15); } catch { /* ignore unsupported vibrate */ }
+      triggerFeedback(
+        anchorHit || endHit
+          ? `Corner Joined · ${w}u`
+          : snappedAfterJoin.snappedAxis === "horizontal"
+            ? `Snapped · Horizontal (${w}u)`
+            : snappedAfterJoin.snappedAxis === "vertical"
+              ? `Snapped · Vertical (${w}u)`
+              : `Snapped · Line (${w}u)`,
+      );
+      schedule();
+      return;
+    }
+
+    const ellipse = fitEllipse(pts, { axisSnapDeg });
+    if (ellipse) {
+      const stemW = cfg.caliperMode === "locked" ? cfg.caliperStemWidth : cfg.brush;
+      const contrastW = cfg.caliperMode === "locked" ? cfg.caliperBarWidth : undefined;
+      a.snapped = {
+        kind: "ellipse",
+        cx: ellipse.cx,
+        cy: ellipse.cy,
+        baseRx: ellipse.rx,
+        baseRy: ellipse.ry,
+        rx: ellipse.rx,
+        ry: ellipse.ry,
+        rotation: ellipse.rotation,
+        isCircle: ellipse.isCircle,
+        sourcePts: pts,
+      };
+      a.stroke = buildSnappedStroke("ellipse", ellipse, stemW, pts, contrastW);
+      try { navigator.vibrate?.(15); } catch { /* ignore unsupported vibrate */ }
+      triggerFeedback(ellipse.isCircle ? "Circle Snapped" : "Oval Snapped");
+      schedule();
+    }
+  };
+
+  const restartHoldTimer = (a: ActiveStrokeState) => {
+    clearHoldTimer(a);
+    const cfg = snapConfigRef.current;
+    if (!cfg.quickShapeEnabled || cfg.tool !== "pen") return;
+    a.holdTimer = setTimeout(() => trySnapQuickShape(a), cfg.quickShapeHoldMs);
+  };
+
   const down = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === "touch" && pencilOnly) return;
     // A resting palm reports a large contact area; a fingertip is small.
@@ -572,6 +933,7 @@ export function DrawPad({
       // A palm that landed first is not a stroke.
       if (active.current && active.current.type === "touch") {
         const old = active.current;
+        clearHoldTimer(old);
         active.current = null;
         try { e.currentTarget.releasePointerCapture(old.id); } catch { /* already released */ }
         redraw();
@@ -580,6 +942,7 @@ export function DrawPad({
     if (active.current) {
       if (e.pointerType === "touch" && active.current.type === "touch") {
         const old = active.current;
+        clearHoldTimer(old);
         active.current = null;
         try { e.currentTarget.releasePointerCapture(old.id); } catch { /* already released */ }
         redraw();
@@ -588,7 +951,25 @@ export function DrawPad({
     }
     e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
+    const [x, y, rawPressure] = point(e, rect);
+    if (tool === "select") {
+      // In Select mode, clicking near an endpoint/corner pin opens its popup; clicking empty pad closes it.
+      const hitTol = Math.max(0.03, (28 / Math.max(1, rect.width)) * (PAD_SPAN / U));
+      let bestPin: QuickShapePin | null = null;
+      let bestDist = Infinity;
+      for (const pin of listQuickShapePins(strokes)) {
+        const d = Math.hypot(pin.x - x, pin.y - y);
+        if (d <= hitTol && d < bestDist) {
+          bestDist = d;
+          bestPin = pin;
+        }
+      }
+      setSelectedPinId(bestPin ? bestPin.id : null);
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
+    const locked = tool === "pen" && caliperMode === "locked";
+    const pressure = locked ? 0.5 : rawPressure;
     const stroke: Stroke = tool === "lasso"
       ? {
           kind: "lassoFill",
@@ -598,22 +979,39 @@ export function DrawPad({
           erase: lassoErase || e.altKey,
           penStyle,
           smooth,
-          pts: [...point(e, rect)],
+          pts: [x, y, rawPressure],
         }
       : {
           kind: "stroke",
-          size: brush,
+          size: locked ? caliperStemWidth : brush,
           erase: tool === "eraser",
           penStyle: tool === "eraser" ? "pen" : penStyle,
+          ...(tool === "pen" && penStyle === "flat" ? { nibAngle } : null),
+          ...(locked ? { capStyle } : null),
           smooth,
-          pts: [...point(e, rect)],
+          pts: [x, y, pressure],
         };
     setHover(null);
+    setSelectedPinId(null);
     snapshot();
-    const [x, y, pressure] = point(e, rect);
     const tether = lazyEnabled && lazyRadius > 0 ? createLazyTether(x * U, y * U, pressure, lazyRadius) : null;
     const initialSample = { x, y, pressure, time: e.timeStamp };
-    active.current = { id: e.pointerId, type: e.pointerType, stroke, rect, sample: initialSample, prevSample: null, tether, stabilization, ink: ink() };
+    const nextActive: ActiveStrokeState = {
+      id: e.pointerId,
+      type: e.pointerType,
+      stroke,
+      rect,
+      sample: initialSample,
+      prevSample: null,
+      tether,
+      stabilization,
+      ink: ink(),
+      holdTimer: null,
+      holdAnchor: { x: e.clientX, y: e.clientY },
+      snapped: null,
+    };
+    active.current = nextActive;
+    restartHoldTimer(nextActive);
     schedule();
   };
 
@@ -629,7 +1027,85 @@ export function DrawPad({
     }
     if (a.id !== e.pointerId) return;
     e.preventDefault();
+
+    if (a.snapped) {
+      const [x, y] = point(e, a.rect);
+      const cfg = snapConfigRef.current;
+      const axisSnapDeg = cfg.caliperMode === "locked" ? 15 : 8;
+      if (a.snapped.kind === "line") {
+        const anchor = a.snapped.anchor;
+        const canJoinCorners = cfg.penStyle === "pen";
+        const hit = canJoinCorners && !a.snapped.joinedAnchor ? findCornerJoinTarget(strokesRef.current, { x, y }, joinTolerance() * 0.85) : null;
+        if (hit && Math.hypot(hit.x - anchor.x, hit.y - anchor.y) > 0.01) {
+          const end: StrokePoint = { x: hit.x, y: hit.y, pressure: 0.5 };
+          const snapped = snapLineAngle(Math.atan2(end.y - anchor.y, end.x - anchor.x), axisSnapDeg);
+          a.snapped.end = end;
+          a.snapped.joinedEnd = true;
+          a.snapped.snappedAxis = snapped.snappedAxis;
+          a.snapped.angleRad = snapped.angleRad;
+          a.stroke = buildSnappedStroke("line", { p1: anchor, p2: end }, caliperLineWidth(snapped.snappedAxis), a.snapped.sourcePts);
+        } else {
+          const dist = Math.hypot(x - anchor.x, y - anchor.y);
+          if (dist > 0.005) {
+            const snapped = snapLineAngle(Math.atan2(y - anchor.y, x - anchor.x), axisSnapDeg);
+            const end: StrokePoint = {
+              x: anchor.x + snapped.ux * dist,
+              y: anchor.y + snapped.uy * dist,
+              pressure: 0.5,
+            };
+            a.snapped.end = end;
+            a.snapped.joinedEnd = false;
+            a.snapped.snappedAxis = snapped.snappedAxis;
+            a.snapped.angleRad = snapped.angleRad;
+            a.stroke = buildSnappedStroke("line", { p1: anchor, p2: end }, caliperLineWidth(snapped.snappedAxis), a.snapped.sourcePts);
+          }
+        }
+      } else {
+        const dx = x - a.snapped.cx;
+        const dy = y - a.snapped.cy;
+        const cosR = Math.cos(a.snapped.rotation);
+        const sinR = Math.sin(a.snapped.rotation);
+        const du = dx * cosR + dy * sinR;
+        const dv = -dx * sinR + dy * cosR;
+        const dLen = Math.hypot(du, dv);
+        if (dLen > 0.015) {
+          let nextRx = a.snapped.baseRx;
+          let nextRy = a.snapped.baseRy;
+          if (a.snapped.isCircle) {
+            nextRx = dLen;
+            nextRy = dLen;
+          } else {
+            const rAtAngle = 1 / Math.hypot((du / dLen) / a.snapped.baseRx, (dv / dLen) / a.snapped.baseRy);
+            const scale = dLen / rAtAngle;
+            const wu = (du / dLen) * (du / dLen);
+            const wv = (dv / dLen) * (dv / dLen);
+            nextRx = Math.max(0.015, a.snapped.baseRx * (1 + (scale - 1) * (0.35 + 0.65 * wu)));
+            nextRy = Math.max(0.015, a.snapped.baseRy * (1 + (scale - 1) * (0.35 + 0.65 * wv)));
+          }
+          a.snapped.rx = nextRx;
+          a.snapped.ry = nextRy;
+          const stemW = cfg.caliperMode === "locked" ? cfg.caliperStemWidth : cfg.brush;
+          const contrastW = cfg.caliperMode === "locked" ? cfg.caliperBarWidth : undefined;
+          a.stroke = buildSnappedStroke(
+            "ellipse",
+            { cx: a.snapped.cx, cy: a.snapped.cy, rx: nextRx, ry: nextRy, rotation: a.snapped.rotation },
+            stemW,
+            a.snapped.sourcePts,
+            contrastW,
+          );
+        }
+      }
+      schedule();
+      return;
+    }
+
+    if (Math.hypot(e.clientX - a.holdAnchor.x, e.clientY - a.holdAnchor.y) > QUICKSHAPE_DRIFT_PX) {
+      a.holdAnchor = { x: e.clientX, y: e.clientY };
+      restartHoldTimer(a);
+    }
+
     const st = a.stroke;
+    const locked = snapConfigRef.current.tool === "pen" && snapConfigRef.current.caliperMode === "locked";
     const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
     for (const ev of events.length ? events : [e.nativeEvent]) {
       let [x, y, p] = point({ ...ev, clientX: ev.clientX, clientY: ev.clientY, pressure: ev.pressure, pointerType: a.type }, a.rect);
@@ -639,7 +1115,7 @@ export function DrawPad({
         if (sample === a.sample) continue;
         a.prevSample = a.sample;
         a.sample = sample;
-        x = sample.x; y = sample.y; p = sample.pressure;
+        x = sample.x; y = sample.y; p = locked ? 0.5 : sample.pressure;
         if (cornerTurn && st.pts.length >= 6) {
           const prevX = st.pts[st.pts.length - 3]!;
           const prevY = st.pts[st.pts.length - 2]!;
@@ -665,12 +1141,12 @@ export function DrawPad({
         if (!step.moved) continue;
         x = step.state.tip.x / U;
         y = step.state.tip.y / U;
-        p = step.state.tip.pressure;
+        p = locked ? 0.5 : step.state.tip.pressure;
       }
       const n = st.pts.length;
       const prevX = st.pts[n - 3] ?? x, prevY = st.pts[n - 2] ?? y, prevP = st.pts[n - 1] ?? p;
       if (Math.hypot(x - prevX, y - prevY) < 0.0003) continue;
-      st.pts.push(x, y, a.type === "pen" ? p : prevP + (p - prevP) * 0.35);
+      st.pts.push(x, y, locked ? 0.5 : a.type === "pen" ? p : prevP + (p - prevP) * 0.35);
     }
     schedule();
   };
@@ -678,23 +1154,24 @@ export function DrawPad({
   const finish = (e: React.PointerEvent<HTMLCanvasElement>, cancelled: boolean) => {
     const a = active.current;
     if (!a || a.id !== e.pointerId) return;
+    clearHoldTimer(a);
+    let skipCommit = false;
     if (!cancelled) {
-      // Preserve the Lazy tether tip (or filtered Pencil tip) so lift-off doesn't jump across the dead zone.
-      if (!a.tether) {
+      // Preserve snapped geometry or the Lazy tether tip / filtered Pencil tip.
+      if (!a.snapped && !a.tether) {
         const [x, y] = a.type === "pen" && a.sample ? [a.sample.x, a.sample.y] : point(e, a.rect);
         const n = a.stroke.pts.length;
         a.stroke.pts.push(x, y, a.stroke.pts[n - 1] ?? 0.5);
       }
       const n = a.stroke.pts.length;
+      const startX = a.stroke.pts[0] ?? 0;
+      const startY = a.stroke.pts[1] ?? 0;
+      const endX = a.stroke.pts[n - 3] ?? startX;
+      const endY = a.stroke.pts[n - 2] ?? startY;
+      const isShortTap = n <= 6 && Math.hypot(endX - startX, endY - startY) < 0.015;
 
-      if (a.type === "pen") {
+      if (!a.snapped && a.type === "pen") {
         const now = performance.now();
-        const startX = a.stroke.pts[0] ?? 0;
-        const startY = a.stroke.pts[1] ?? 0;
-        const endX = a.stroke.pts[n - 3] ?? startX;
-        const endY = a.stroke.pts[n - 2] ?? startY;
-        const isShortTap = n <= 6 && Math.hypot(endX - startX, endY - startY) < 0.015;
-
         if (isShortTap && lastPenTap.current && (now - lastPenTap.current.time < 350) && Math.hypot(startX - lastPenTap.current.x, startY - lastPenTap.current.y) < 0.03) {
           lastPenTap.current = null;
           triggerFeedback(tool === "pen" ? "Eraser" : "Pen");
@@ -702,12 +1179,53 @@ export function DrawPad({
         } else if (isShortTap) {
           lastPenTap.current = { x: startX, y: startY, time: now };
         }
+      } else if (a.type === "touch") {
+        const now = e.timeStamp || performance.now();
+        if (
+          isShortTap &&
+          lastTouchDotRef.current &&
+          now - lastTouchDotRef.current.time <= 360 &&
+          Math.hypot(startX - lastTouchDotRef.current.x, startY - lastTouchDotRef.current.y) <= 0.045
+        ) {
+          // Second quick finger tap is double-tap undo, not a stray dot
+          skipCommit = true;
+        } else if (isShortTap) {
+          lastTouchDotRef.current = { x: startX, y: startY, time: now };
+        } else {
+          lastTouchDotRef.current = null;
+        }
       }
     }
     active.current = null;
     if (frame.current) { cancelAnimationFrame(frame.current); frame.current = 0; }
-    if (cancelled) return redraw();
-    onStroke(compactStroke(a.stroke));
+    if (cancelled || skipCommit) return redraw();
+    if (a.stroke.quickShape?.type === "line" && onReplaceStrokes) {
+      const joined = joinLineToStrokes(strokes, a.stroke, joinTolerance(), snapConfigRef.current.cornerStyle);
+      if (joined) {
+        const joinedStroke = joined.strokes[joined.joinedIndex];
+        const didFill = joinedStroke?.quickShape?.type === "polyline" && Boolean(joinedStroke.quickShape.filled);
+        setLastJoinedIdx(joined.joinedIndex);
+        triggerFeedback(didFill ? "Shape Filled" : `Joined · ${snapConfigRef.current.cornerStyle} corner`);
+        onReplaceStrokes(joined.strokes.map(compactStroke));
+        return;
+      }
+    }
+    let finalStroke = a.stroke;
+    if (snapConfigRef.current.tool === "pen" && !a.stroke.erase) {
+      if (a.stroke.quickShape?.type === "ellipse" && snapConfigRef.current.caliperMode !== "locked") {
+        finalStroke = { ...a.stroke, quickShape: { ...a.stroke.quickShape, filled: true } };
+        triggerFeedback("Shape Filled");
+      } else if (!a.snapped && isClosedFreehandLoop(a.stroke.pts, joinTolerance())) {
+        finalStroke = {
+          ...a.stroke,
+          kind: "lassoFill",
+          closeMode: "always",
+          lassoThreshold: Math.max(40, Math.round(joinTolerance() * U)),
+        };
+        triggerFeedback("Shape Filled");
+      }
+    }
+    onStroke(compactStroke(finalStroke));
   };
 
   const lines = [
@@ -723,9 +1241,66 @@ export function DrawPad({
   const xMaxPad = PAD_X0 + PAD_SPAN;
   const yMinPad = PAD_Y0;
   const yMaxPad = PAD_Y0 + PAD_SPAN;
-  const nib = (nibWidth(brush, 0.5) / U) * 100;
+  const nib = ((tool === "pen" && caliperMode === "locked" ? caliperStemWidth : nibWidth(brush, 0.5)) / U) * 100;
   const latinLig = !ghostTamil && ghost ? latinLigatureByText(ghost) : undefined;
   const joinBridgeY = unitsToPadY(metrics.xHeight) * U;
+  const activeJoinedIdx =
+    lastJoinedIdx !== null && strokes[lastJoinedIdx]?.quickShape?.type === "polyline"
+      ? lastJoinedIdx
+      : (() => {
+          for (let i = strokes.length - 1; i >= 0; i--) {
+            if (strokes[i]?.quickShape?.type === "polyline") return i;
+          }
+          return null;
+        })();
+  const activeJoinedStroke = activeJoinedIdx !== null ? strokes[activeJoinedIdx] : undefined;
+  const activeCornerStyle =
+    activeJoinedStroke?.quickShape?.type === "polyline" ? activeJoinedStroke.quickShape.cornerStyle : cornerStyle;
+  const quickPins: QuickShapePin[] = onReplaceStrokes && tool === "select" ? listQuickShapePins(strokes) : [];
+  const selectedPin = selectedPinId && tool === "select" ? quickPins.find((p) => p.id === selectedPinId) ?? null : null;
+
+  const pinId = selectedPin?.id ?? null;
+  const pinStrokeIdx = selectedPin?.strokeIndex ?? -1;
+  const pinKind = selectedPin?.kind ?? null;
+  const pinCornerIdx = selectedPin?.cornerIndex;
+  const pinWidth = selectedPin?.width ?? 0;
+  const pinTerminal = selectedPin?.terminalStyle;
+  const pinCorner = selectedPin?.cornerStyle;
+
+  const onReplaceStrokesRef = useRef(onReplaceStrokes);
+  onReplaceStrokesRef.current = onReplaceStrokes;
+  const onCornerStyleChangeRef = useRef(onCornerStyleChange);
+  onCornerStyleChangeRef.current = onCornerStyleChange;
+  const onInspectorRef = useRef(onNodeInspectorChange);
+  onInspectorRef.current = onNodeInspectorChange;
+
+  useEffect(() => {
+    const cb = onInspectorRef.current;
+    if (!cb) return;
+    if (tool !== "select" || !pinId || !pinKind || pinStrokeIdx < 0 || !onReplaceStrokesRef.current) {
+      cb(null);
+      return;
+    }
+    cb({
+      title: pinKind === "corner" ? "Corner Joint" : pinKind === "start" ? "Stroke Start" : "Stroke End",
+      isTerminal: pinKind !== "corner",
+      isCorner: pinKind === "corner",
+      width: pinWidth,
+      ...(pinTerminal ? { terminalStyle: pinTerminal } : null),
+      ...(pinCorner ? { cornerStyle: pinCorner } : null),
+      onTerminalStyleChange: (terminalStyle) =>
+        onReplaceStrokesRef.current?.(updateQuickShapePin(strokesRef.current, pinStrokeIdx, pinKind, pinCornerIdx, { terminalStyle })),
+      onCornerStyleChange: (cs) => {
+        onCornerStyleChangeRef.current?.(cs);
+        onReplaceStrokesRef.current?.(updateQuickShapePin(strokesRef.current, pinStrokeIdx, pinKind, pinCornerIdx, { cornerStyle: cs }));
+      },
+      onWidthChange: (width) =>
+        onReplaceStrokesRef.current?.(updateQuickShapePin(strokesRef.current, pinStrokeIdx, pinKind, pinCornerIdx, { width })),
+      onClose: () => setSelectedPinId(null),
+    });
+  }, [tool, pinId, pinStrokeIdx, pinKind, pinCornerIdx, pinWidth, pinTerminal, pinCorner]);
+
+  useEffect(() => () => onInspectorRef.current?.(null), []);
 
   return (
     <div ref={wrapRef} className={cn("relative aspect-square w-full touch-none select-none overflow-hidden overscroll-none rounded-xl border-2 bg-sheet shadow-sheet [-webkit-touch-callout:none] [-webkit-user-select:none]", className)}>
@@ -772,7 +1347,10 @@ export function DrawPad({
         {underlay && <img src={underlay} alt="" className="pointer-events-none absolute inset-0 size-full opacity-35 mix-blend-multiply" />}
         <canvas
           ref={canvasRef}
-          className={cn("absolute inset-0 size-full touch-none overscroll-none select-none [-webkit-touch-callout:none] [-webkit-user-select:none]", tool === "eraser" ? "cursor-cell" : "cursor-crosshair")}
+          className={cn(
+            "absolute inset-0 size-full touch-none overscroll-none select-none [-webkit-touch-callout:none] [-webkit-user-select:none]",
+            tool === "eraser" ? "cursor-cell" : tool === "select" ? "cursor-default" : "cursor-crosshair",
+          )}
           onPointerDown={down}
           onPointerMove={move}
           onPointerUp={(e) => finish(e, false)}
@@ -791,16 +1369,54 @@ export function DrawPad({
               <line x1={bearings.right} x2={bearings.right} y1={yMinPad + m} y2={yMaxPad - m} />
             </g>
           )}
-          {hover && !active.current && (
-            <circle
-              cx={hover.x * U}
-              cy={hover.y * U}
-              r={tool === "lasso" ? 6 : (nib / 100) * U * 0.5}
-              className={tool === "eraser" || (tool === "lasso" && lassoErase) ? "fill-none stroke-destructive" : "fill-none stroke-ink/40"}
-              strokeWidth={1.5}
-            />
+          {hover && !active.current && tool !== "select" && (
+            tool === "pen" && penStyle === "flat" ? (
+              <line
+                x1={hover.x * U - Math.cos((nibAngle * Math.PI) / 180) * Math.max(8, (nib / 100) * U * 0.65)}
+                y1={hover.y * U - Math.sin((nibAngle * Math.PI) / 180) * Math.max(8, (nib / 100) * U * 0.65)}
+                x2={hover.x * U + Math.cos((nibAngle * Math.PI) / 180) * Math.max(8, (nib / 100) * U * 0.65)}
+                y2={hover.y * U + Math.sin((nibAngle * Math.PI) / 180) * Math.max(8, (nib / 100) * U * 0.65)}
+                className="stroke-ink/60"
+                strokeWidth={Math.max(4, (nib / 100) * U * 0.14)}
+                strokeLinecap="butt"
+              />
+            ) : (
+              <circle
+                cx={hover.x * U}
+                cy={hover.y * U}
+                r={tool === "lasso" ? 6 : Math.max(2, (nib / 100) * U * 0.5)}
+                className={tool === "eraser" || (tool === "lasso" && lassoErase) ? "fill-none stroke-destructive" : "fill-none stroke-ink/40"}
+                strokeWidth={1.5}
+              />
+            )
           )}
         </svg>
+        {quickPins.map((pin) => {
+          const leftPct = ((pin.x * U - PAD_X0) / PAD_SPAN) * 100;
+          const topPct = ((pin.y * U - PAD_Y0) / PAD_SPAN) * 100;
+          const selected = selectedPinId === pin.id;
+          return (
+            <button
+              key={pin.id}
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setSelectedPinId(selected ? null : pin.id);
+              }}
+              style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+              className={cn(
+                "absolute z-20 -translate-x-1/2 -translate-y-1/2 transition-transform touch-manipulation",
+                pin.kind === "corner" ? "size-3 rotate-45 rounded-[2px]" : "size-3 rounded-full",
+                selected
+                  ? "scale-125 border-2 border-white bg-primary ring-2 ring-primary/50"
+                  : "border border-white/90 bg-blue-500/85 hover:scale-125 hover:bg-primary",
+              )}
+              aria-label={pin.kind === "corner" ? "Edit corner joint" : `Edit stroke ${pin.kind} endpoint`}
+              title={pin.kind === "corner" ? "Click to change corner (Edged / Rounded / Slab)" : "Click to change end (Sans / Serif / Slab)"}
+            />
+          );
+        })}
       </div>
       <div className="pointer-events-none absolute inset-0 font-mono text-[0.62rem] leading-none text-muted-foreground sm:text-[0.7rem]">
         {lines.map((l) => (
@@ -819,6 +1435,37 @@ export function DrawPad({
         >
           {Math.round(view.scale * 100)}% · Reset
         </button>
+      )}
+
+      {tool !== "select" && activeJoinedIdx !== null && onReplaceStrokes && (
+        <div
+          className="absolute bottom-3 left-3 z-10 flex items-center gap-1 rounded-full border border-border/80 bg-background/95 p-1 text-xs shadow-md backdrop-blur touch-manipulation"
+          onPointerDown={(e) => e.stopPropagation()}
+          role="group"
+          aria-label="Edit joined corner style"
+        >
+          <span className="px-2 font-mono text-[0.65rem] uppercase tracking-wider text-muted-foreground">Corner</span>
+          {(["edged", "rounded", "slab"] as const).map((style) => (
+            <button
+              key={style}
+              type="button"
+              onClick={() => {
+                onCornerStyleChange?.(style);
+                onReplaceStrokes(updatePolylineCornerStyle(strokes, activeJoinedIdx, style));
+                triggerFeedback(`Corner: ${style}`);
+              }}
+              aria-pressed={activeCornerStyle === style}
+              className={cn(
+                "rounded-full px-2.5 py-1 text-[0.7rem] font-medium capitalize transition-colors touch-manipulation",
+                activeCornerStyle === style
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
+              )}
+            >
+              {style}
+            </button>
+          ))}
+        </div>
       )}
 
       {/* Visual Gesture Feedback Pill */}

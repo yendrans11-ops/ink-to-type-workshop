@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyProject, normalizeProject, projectSnapshot, useProject } from "../store";
 import { compileProject, preflightProject } from "../compile";
 import { deleteSnapshot, listLibrary, loadSnapshot, mergeMyFonts, renameSnapshot, saveFontToLibrary } from "../library";
+import { buildTemplateLayout } from "../template";
 
 const mem = new Map<string, unknown>();
 vi.mock("idb-keyval", () => ({
@@ -73,5 +74,43 @@ describe("saved projects", () => {
     const p3 = merged.find((m) => m.localId === "p3");
     expect(p3).toMatchObject({ hasLocal: true });
     expect(p3?.cloudId).toBeUndefined();
+  });
+});
+
+describe("custom charsets", () => {
+  beforeEach(() => {
+    mem.clear();
+    useProject.setState(emptyProject());
+  });
+
+  it("adds, enables, flows into layout/preflight, renames, normalizes, and deletes a custom set", () => {
+    const cs = useProject.getState().addCustomCharset("Symbols", "€£ ₹");
+    expect(cs.title).toBe("Symbols");
+    expect(cs.chars).toBe("€£₹");
+
+    const state = useProject.getState();
+    expect(state.customCharsets).toHaveLength(1);
+    expect(state.charsetIds).toContain(cs.id);
+
+    const layout = buildTemplateLayout(state.charsetIds, state.extraChars, state.templateFormat, state.customCharsets);
+    const customSlots = layout.slots.filter((s) => s.setId === cs.id);
+    expect(customSlots.map((s) => s.label)).toEqual(["€", "£", "₹"]);
+
+    const preflight = preflightProject(state);
+    const missing = preflight.issues.find((i) => i.id === "missing");
+    expect(missing?.codepoints).toContain("€".codePointAt(0));
+
+    useProject.getState().updateCustomCharset(cs.id, { title: "Currency" });
+    expect(useProject.getState().customCharsets[0]?.title).toBe("Currency");
+
+    const preserved = normalizeProject(projectSnapshot(useProject.getState()));
+    expect(preserved.customCharsets).toEqual([{ id: cs.id, title: "Currency", chars: "€£₹" }]);
+
+    const legacy = normalizeProject({ projectId: "legacy", meta: { familyName: "Legacy" } as never });
+    expect(legacy.customCharsets).toEqual([]);
+
+    useProject.getState().deleteCustomCharset(cs.id);
+    expect(useProject.getState().customCharsets).toEqual([]);
+    expect(useProject.getState().charsetIds).not.toContain(cs.id);
   });
 });
