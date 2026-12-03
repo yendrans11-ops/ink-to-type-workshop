@@ -17,6 +17,7 @@ import {
 } from "@/lib/typecraft/drawing";
 import type { Metrics } from "@/lib/typecraft/font";
 import { TILE_ASCENDER, UNITS_PER_EM } from "@/lib/typecraft/trace";
+import { getDrawPadReferenceFontSize } from "@/lib/typecraft/tamilScaling";
 import { cn } from "@/lib/utils";
 import { FittedGlyphGuide } from "./FittedGlyphGuide";
 import type { NodeInspectorData } from "./NodeStylePopup";
@@ -1336,7 +1337,7 @@ export function DrawPad({
             <FittedGlyphGuide
               text={ghost}
               baseline={unitsToPadY(0) * U}
-              fontSize={ghostTamil ? 760 : 980}
+              fontSize={getDrawPadReferenceFontSize(ghost, !!ghostTamil)}
               tamil={!!ghostTamil}
               headroomTop={PAD_Y0 + 36}
               className="fill-foreground"

@@ -8,6 +8,7 @@ import type { GlyphRecord } from "@/lib/typecraft/store";
 import type { Slot } from "@/lib/typecraft/template";
 import { TILE_ASCENDER, UNITS_PER_EM } from "@/lib/typecraft/trace";
 import { cn } from "@/lib/utils";
+import { getTileReferenceFontSize } from "@/lib/typecraft/tamilScaling";
 import { Button } from "@/components/ui/button";
 import { FittedGlyphGuide } from "./FittedGlyphGuide";
 
@@ -32,6 +33,7 @@ type Props = { slot: Slot; glyph: GlyphRecord | undefined; metrics: Metrics; loc
 export const GlyphTile = memo(function GlyphTile({ slot, glyph, metrics, locked, onOpen }: Props) {
   const d = useMemo(() => glyphThumbPath(glyph), [glyph]);
   const drawn = !!d;
+  const isTamil = /[\u0B80-\u0BFF]/u.test(slot.label);
   return (
     <Button
       variant="ghost"
@@ -55,7 +57,13 @@ export const GlyphTile = memo(function GlyphTile({ slot, glyph, metrics, locked,
         {drawn ? (
           <path d={d} className="fill-ink" fillRule="nonzero" />
         ) : (
-          <FittedGlyphGuide text={slot.label} baseline={unitsToPadY(0) * U} fontSize={600} className="fill-foreground/10" />
+          <FittedGlyphGuide
+            text={slot.label}
+            baseline={unitsToPadY(0) * U}
+            fontSize={getTileReferenceFontSize(slot.label, isTamil)}
+            tamil={isTamil}
+            className="fill-foreground/10"
+          />
         )}
       </svg>
     </Button>

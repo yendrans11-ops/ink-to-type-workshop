@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { classifyTamilGlyph } from "@/lib/typecraft/tamilScaling";
 
 /** Measure the actual shaped ink, not character count: Tamil signs and conjuncts have very different widths. */
 export function FittedGlyphGuide({
@@ -6,7 +7,7 @@ export function FittedGlyphGuide({
   baseline,
   fontSize,
   tamil = false,
-  headroomTop = -80,
+  headroomTop: _headroomTop = -80,
   className,
   opacity,
 }: {
@@ -27,15 +28,28 @@ export function FittedGlyphGuide({
       if (!el || disposed || typeof el.getBBox !== "function") return;
       const b = el.getBBox();
       if (!b.width || !b.height) return;
-      const above = Math.max(0, baseline - b.y);
-      const below = Math.max(0, b.y + b.height - baseline);
-      const scale = Math.min(
-        1,
-        920 / b.width,
-        above ? (baseline - headroomTop) / above : 1,
-        below ? (960 - baseline) / below : 1,
-      );
-      setTransform(`translate(500 ${baseline}) scale(${scale}) translate(${-b.x - b.width / 2} ${-baseline})`);
+      const category = tamil ? classifyTamilGlyph(text) : "single";
+
+      if (tamil && category === "single") {
+        // SINGLE TAMIL LETTERS: Strictly locked to baseline with zero vertical/box scaling.
+        // Center horizontally at x = 500 and align vertically at baseline so ascenders/descenders never shrink body height.
+        setTransform(`translate(500 ${baseline}) translate(${-b.x - b.width / 2} ${-baseline})`);
+      } else if (!tamil) {
+        const maxW = 950;
+        const widthScale = b.width > maxW ? maxW / b.width : 1;
+        setTransform(
+          widthScale < 1
+            ? `translate(500 ${baseline}) scale(${widthScale}) translate(${-b.x - b.width / 2} ${-baseline})`
+            : `translate(500 ${baseline}) translate(${-b.x - b.width / 2} ${-baseline})`,
+        );
+      } else {
+        // COMPOUND TAMIL SYLLABLES: Only downscale proportionally if width exceeds available horizontal span.
+        const maxW = category === "wide" ? 880 : 920;
+        const widthScale = b.width > maxW ? maxW / b.width : 1;
+        setTransform(
+          `translate(500 ${baseline}) scale(${widthScale}) translate(${-b.x - b.width / 2} ${-baseline})`,
+        );
+      }
     };
     fit();
     const fonts = typeof document !== "undefined" ? document.fonts : undefined;
@@ -47,7 +61,7 @@ export function FittedGlyphGuide({
       disposed = true;
       fonts?.removeEventListener("loadingdone", fit);
     };
-  }, [text, baseline, fontSize, headroomTop]);
+  }, [text, baseline, fontSize, tamil]);
   return (
     <g transform={transform}>
       <text

@@ -1,5 +1,6 @@
 // Template geometry. All values are in template pixels; uploads are mapped back to this space.
 import { CHARSETS, displayLabel, formatCodepoint, glyphNameFor, isCombiningMark } from "./charsets";
+import { classifyTamilGlyph } from "./tamilScaling";
 
 export type TemplateFormat = "print" | "ipad";
 
@@ -124,13 +125,40 @@ export function buildTemplateLayout(
 export type RenderOptions = { ghost: boolean; projectName?: string };
 
 export type ReferenceInk = { width: number; ascent: number; descent: number };
-/** One scale for the whole Tamil repertoire, never a different size for a wide syllable. */
+/** One scale for the whole Tamil repertoire (retained for backwards compatibility with legacy callers). */
 export function commonTamilReferenceSize(box: number, ink: ReferenceInk[]): number {
   return Math.min(box * 0.9, ...ink.flatMap((m) => [
     box * 0.88 / Math.max(0.001, m.width),
     box * (BOX_GUIDES.baseline - 0.06) / Math.max(0.001, m.ascent),
     box * (0.94 - BOX_GUIDES.baseline) / Math.max(0.001, m.descent),
   ]));
+}
+
+/**
+ * Computes tiered optical reference size per Tamil template cell so single letters
+ * preserve full parity with Latin boxes while wide compounds compress cleanly to fit.
+ */
+export function getSlotTamilReferenceSize(
+  box: number,
+  label: string,
+  measureFn: (label: string, size: number) => { width: number; ascent: number; descent: number },
+): number {
+  const category = classifyTamilGlyph(label);
+  const targetBase = category === "single" ? box * 0.72 : category === "medium" ? box * 0.62 : box * 0.52;
+
+  const m = measureFn(label, targetBase);
+  const maxWidth = box * 0.88;
+  const maxAscent = box * (BOX_GUIDES.baseline - 0.06);
+  const maxDescent = box * (0.94 - BOX_GUIDES.baseline);
+
+  const scale = Math.min(
+    1,
+    maxWidth / Math.max(1, m.width),
+    maxAscent / Math.max(1, m.ascent),
+    maxDescent / Math.max(1, m.descent),
+  );
+
+  return targetBase * scale;
 }
 
 export async function loadTemplateFonts(): Promise<void> {
@@ -181,26 +209,26 @@ export function renderTemplatePage(
   );
 
   const slots = layout.slots.filter((s) => s.page === page);
-  const tamilLabels = [...new Set([
-    ...CHARSETS.flatMap((set) => set.chars.map((c) => displayLabel(c.cp))),
-    ...layout.slots.map((s) => s.label),
-  ].filter((label) => /[\u0B80-\u0BFF]/u.test(label)))];
-  ctx.font = '1000px "Noto Sans Tamil", "Mukta Malar", sans-serif';
-  const tamilInk = tamilLabels.map((label) => {
+  const measureTamil = (label: string, size: number) => {
+    ctx.font = `${size}px "Noto Sans Tamil", "Mukta Malar", sans-serif`;
     const m = ctx.measureText(label);
-    return { width: Math.max(m.width, m.actualBoundingBoxLeft + m.actualBoundingBoxRight) / 1000,
-      ascent: m.actualBoundingBoxAscent / 1000, descent: Math.max(0, m.actualBoundingBoxDescent) / 1000 };
-  });
-  const tamilSize = commonTamilReferenceSize(B, tamilInk);
+    return {
+      width: Math.max(m.width, m.actualBoundingBoxLeft + m.actualBoundingBoxRight),
+      ascent: m.actualBoundingBoxAscent,
+      descent: Math.max(0, m.actualBoundingBoxDescent),
+    };
+  };
+  ctx.font = '1000px "Noto Sans Tamil", "Mukta Malar", sans-serif';
   const bodyAscent = ctx.measureText("க").actualBoundingBoxAscent / 1000;
   for (const s of slots) {
     const tamil = /[\u0B80-\u0BFF]/u.test(s.label);
+    const slotTamilSize = tamil ? getSlotTamilReferenceSize(B, s.label, measureTamil) : 0;
     // Label strip
     ctx.fillStyle = "#666666";
     ctx.font = `${20 * k}px 'IBM Plex Sans', 'Noto Sans Tamil', sans-serif`;
     ctx.fillText(s.label, s.x + 2, s.y - 8 * k);
-    ctx.fillStyle = "#aaaaaa";
     ctx.font = `${13 * k}px 'IBM Plex Mono', monospace`;
+    ctx.fillStyle = "#aaaaaa";
     const cpText = formatCodepoint(s.cp);
     ctx.fillText(cpText, s.x + B - ctx.measureText(cpText).width - 2, s.y - 9 * k);
 
@@ -209,7 +237,7 @@ export function renderTemplatePage(
     ctx.strokeStyle = "#c9dbf6";
     ctx.lineWidth = 1.5 * k;
     ctx.setLineDash([6 * k, 6 * k]);
-    for (const f of tamil ? [BOX_GUIDES.capHeight, BOX_GUIDES.baseline - bodyAscent * tamilSize / B] : [BOX_GUIDES.capHeight, BOX_GUIDES.xHeight]) {
+    for (const f of tamil ? [BOX_GUIDES.capHeight, BOX_GUIDES.baseline - (bodyAscent * slotTamilSize) / B] : [BOX_GUIDES.capHeight, BOX_GUIDES.xHeight]) {
       ctx.beginPath();
       ctx.moveTo(s.x + 4 * k, g(f));
       ctx.lineTo(s.x + B - 4 * k, g(f));
@@ -226,7 +254,7 @@ export function renderTemplatePage(
     if (opts.ghost) {
       ctx.fillStyle = "#ececec";
       if (tamil) {
-        ctx.font = `${tamilSize}px "Noto Sans Tamil", "Mukta Malar", sans-serif`;
+        ctx.font = `${slotTamilSize}px "Noto Sans Tamil", "Mukta Malar", sans-serif`;
         const m = ctx.measureText(s.label);
         const left = m.actualBoundingBoxLeft;
         const right = m.actualBoundingBoxRight;

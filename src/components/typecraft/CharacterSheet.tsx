@@ -7,6 +7,7 @@ import type { Metrics } from "@/lib/typecraft/font";
 import type { GlyphRecord } from "@/lib/typecraft/store";
 import type { Slot } from "@/lib/typecraft/template";
 import { TILE_ASCENDER, UNITS_PER_EM } from "@/lib/typecraft/trace";
+import { getTileReferenceFontSize } from "@/lib/typecraft/tamilScaling";
 import { cn } from "@/lib/utils";
 
 export const isDrawn = (g: GlyphRecord | undefined) => !!g?.traced?.length && !g.empty;
@@ -48,7 +49,14 @@ const Cell = memo(function Cell({
         {drawn ? (
           <path d={d} className="fill-ink" />
         ) : (
-          <text x={U / 2} y={unitsToPadY(0) * U} textAnchor="middle" fontSize={620} className="fill-foreground/10" style={{ fontFamily: '"Noto Sans Tamil", "Mukta Malar", var(--font-sans)' }}>
+          <text
+            x={U / 2}
+            y={unitsToPadY(0) * U}
+            textAnchor="middle"
+            fontSize={getTileReferenceFontSize(slot.label, /[\u0B80-\u0BFF]/u.test(slot.label))}
+            className="fill-foreground/10"
+            style={{ fontFamily: '"Noto Sans Tamil", "Mukta Malar", var(--font-sans)' }}
+          >
             {slot.label}
           </text>
         )}
