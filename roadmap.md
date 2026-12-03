@@ -1,5 +1,11 @@
 # Roadmap
 
+## Save reliability and Tamil template consistency
+- [x] Preserve failed local writes and recover expired/transient account saves
+- [x] Compact scanned tiles losslessly and distinguish device saves from account failures
+- [x] Use one Tamil reference scale and baseline across paper/iPad pages
+- [x] Verify save/reopen and template sizing with regression tests and preview
+
 ## Pencil stabilization and canvas navigation
 - [x] Place previous/next character arrows beside the Draw canvas
 - [x] Add independent, persisted Pencil stabilization to both drawing screens

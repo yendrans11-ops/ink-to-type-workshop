@@ -52,6 +52,10 @@ export const Route = createFileRoute("/pen")({
     meta: [
       { title: "Vector Pen Tool — TypeCraft" },
       { name: "description", content: "Draw Bézier font contours with Apple Pencil, Affinity multi-touch cusp control, and Illustrator shortcuts." },
+      { property: "og:title", content: "Vector Pen Tool — TypeCraft" },
+      { property: "og:description", content: "Draw and refine editable font outlines with Apple Pencil or a mouse." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
     ],
   }),
   component: PenPage,

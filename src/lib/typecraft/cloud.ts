@@ -13,20 +13,41 @@ export async function listCloudFonts(): Promise<CloudFont[]> {
 }
 
 export async function saveToCloud(p: ProjectData, expectedUserId?: string): Promise<void> {
-  const { data: u } = await supabase.auth.getUser();
+  let { data: u, error: authError } = await supabase.auth.getUser();
+  // iPad sleep can leave a stale access token. Refresh once only on an auth failure.
+  if (authError && authError.status === 401) {
+    const refreshed = await supabase.auth.refreshSession();
+    if (refreshed.error) throw new Error("Your device copy is safe. Sign in again to save to your account.");
+    const verified = await supabase.auth.getUser();
+    u = verified.data;
+    authError = verified.error;
+  }
+  if (authError) throw new Error(`Couldn't reach your account: ${authError.message}`);
   if (!u.user) throw new Error("Sign in to save to your account");
   if (expectedUserId && u.user.id !== expectedUserId) throw new Error("The account changed. Save again from your current account.");
-  const { error } = await supabase.from("font_projects").upsert(
-    {
+  const row = {
       user_id: u.user.id,
       local_id: p.projectId,
       name: p.meta.familyName.trim() || "Untitled font",
       data: toCloudData(p) as unknown as Json,
       glyph_count: drawnGlyphCount(p),
-    },
-    { onConflict: "user_id,local_id" },
-  );
-  if (error) throw error;
+    };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { error, status } = await supabase.from("font_projects").upsert(row, { onConflict: "user_id,local_id" });
+    if (!error) return;
+    if (attempt === 0 && (status === 401 || error.code === "PGRST303")) {
+      const refreshed = await supabase.auth.refreshSession();
+      if (refreshed.error || refreshed.data.session?.user.id !== u.user.id) throw new Error("Sign in again to save to your account.");
+      continue;
+    }
+    if (attempt === 0 && (status === 0 || status >= 500)) {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const verified = await supabase.auth.getUser();
+      if (verified.data.user?.id !== u.user.id) throw new Error("The account changed. Save again from your current account.");
+      continue;
+    }
+    throw new Error(status === 413 ? "This font is too large to sync. Your device copy is safe." : `Couldn't save to your account: ${error.message}`);
+  }
 }
 
 export async function loadFromCloud(id: string): Promise<ProjectData> {

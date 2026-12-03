@@ -123,6 +123,24 @@ export function buildTemplateLayout(
 
 export type RenderOptions = { ghost: boolean; projectName?: string };
 
+export type ReferenceInk = { width: number; ascent: number; descent: number };
+/** One scale for the whole Tamil repertoire, never a different size for a wide syllable. */
+export function commonTamilReferenceSize(box: number, ink: ReferenceInk[]): number {
+  return Math.min(box * 0.9, ...ink.flatMap((m) => [
+    box * 0.88 / Math.max(0.001, m.width),
+    box * (BOX_GUIDES.baseline - 0.06) / Math.max(0.001, m.ascent),
+    box * (0.94 - BOX_GUIDES.baseline) / Math.max(0.001, m.descent),
+  ]));
+}
+
+export async function loadTemplateFonts(): Promise<void> {
+  await Promise.all([
+    document.fonts.load('400 100px "Noto Sans Tamil"', 'க கு கெ கௌ'),
+    document.fonts.load('400 100px "IBM Plex Sans"', 'ABC'),
+  ]);
+  await document.fonts.ready;
+}
+
 /** Draws one template page. Printed artifact colors are literal on purpose (they must survive printing). */
 export function renderTemplatePage(
   ctx: CanvasRenderingContext2D,
@@ -163,7 +181,20 @@ export function renderTemplatePage(
   );
 
   const slots = layout.slots.filter((s) => s.page === page);
+  const tamilLabels = [...new Set([
+    ...CHARSETS.flatMap((set) => set.chars.map((c) => displayLabel(c.cp))),
+    ...layout.slots.map((s) => s.label),
+  ].filter((label) => /[\u0B80-\u0BFF]/u.test(label)))];
+  ctx.font = '1000px "Noto Sans Tamil", "Mukta Malar", sans-serif';
+  const tamilInk = tamilLabels.map((label) => {
+    const m = ctx.measureText(label);
+    return { width: Math.max(m.width, m.actualBoundingBoxLeft + m.actualBoundingBoxRight) / 1000,
+      ascent: m.actualBoundingBoxAscent / 1000, descent: Math.max(0, m.actualBoundingBoxDescent) / 1000 };
+  });
+  const tamilSize = commonTamilReferenceSize(B, tamilInk);
+  const bodyAscent = ctx.measureText("க").actualBoundingBoxAscent / 1000;
   for (const s of slots) {
+    const tamil = /[\u0B80-\u0BFF]/u.test(s.label);
     // Label strip
     ctx.fillStyle = "#666666";
     ctx.font = `${20 * k}px 'IBM Plex Sans', 'Noto Sans Tamil', sans-serif`;
@@ -178,7 +209,7 @@ export function renderTemplatePage(
     ctx.strokeStyle = "#c9dbf6";
     ctx.lineWidth = 1.5 * k;
     ctx.setLineDash([6 * k, 6 * k]);
-    for (const f of [BOX_GUIDES.capHeight, BOX_GUIDES.xHeight]) {
+    for (const f of tamil ? [BOX_GUIDES.capHeight, BOX_GUIDES.baseline - bodyAscent * tamilSize / B] : [BOX_GUIDES.capHeight, BOX_GUIDES.xHeight]) {
       ctx.beginPath();
       ctx.moveTo(s.x + 4 * k, g(f));
       ctx.lineTo(s.x + B - 4 * k, g(f));
@@ -194,6 +225,13 @@ export function renderTemplatePage(
 
     if (opts.ghost) {
       ctx.fillStyle = "#ececec";
+      if (tamil) {
+        ctx.font = `${tamilSize}px "Noto Sans Tamil", "Mukta Malar", sans-serif`;
+        const m = ctx.measureText(s.label);
+        const left = m.actualBoundingBoxLeft;
+        const right = m.actualBoundingBoxRight;
+        ctx.fillText(s.label, s.x + B / 2 + (left - right) / 2, g(BOX_GUIDES.baseline));
+      } else {
       ctx.font = `${B * 0.62}px 'IBM Plex Sans', 'Noto Sans Tamil', sans-serif`;
       const measured = ctx.measureText(s.label);
       const above = measured.actualBoundingBoxAscent || B * 0.62;
@@ -202,6 +240,7 @@ export function renderTemplatePage(
       ctx.font = `${B * 0.62 * scale}px 'IBM Plex Sans', 'Noto Sans Tamil', sans-serif`;
       const w = ctx.measureText(s.label).width;
       ctx.fillText(s.label, s.x + (B - w) / 2, g(BOX_GUIDES.baseline));
+      }
     }
 
     ctx.strokeStyle = "#bdbdbd";

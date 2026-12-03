@@ -170,7 +170,7 @@ const idbStorage: PersistStorage<ProjectData> = {
   setItem: (name, value) => {
     clearTimeout(pendingWrite);
     pendingValue = { name, value };
-    pendingWrite = setTimeout(() => void flushProjectWrite(), 700);
+    pendingWrite = setTimeout(() => { void flushProjectWrite().catch(() => { /* Keep pending data for explicit retry. */ }); }, 700);
   },
   removeItem: (name) => del(name),
 };
@@ -179,8 +179,11 @@ const idbStorage: PersistStorage<ProjectData> = {
 export async function flushProjectWrite(): Promise<void> {
   clearTimeout(pendingWrite);
   const p = pendingValue;
-  pendingValue = null;
-  if (p) await idbSet(p.name, p.value);
+  if (p) {
+    await idbSet(p.name, p.value);
+    // A newer edit may arrive while IndexedDB is writing; never discard it.
+    if (pendingValue === p) pendingValue = null;
+  }
 }
 
 export const useProject = create<ProjectState>()(

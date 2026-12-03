@@ -48,7 +48,7 @@ export function MyFontsDialog({ open, onOpenChange }: { open: boolean; onOpenCha
       setConfirmDeleteKey(null);
       return;
     }
-    void refreshLocal();
+    void refreshLocal().catch((e: unknown) => toast.error(e instanceof Error ? e.message : "Couldn't read saved fonts"));
   }, [open, currentId, currentFamily, refreshLocal]);
 
   const items = useMemo(
@@ -61,7 +61,14 @@ export function MyFontsDialog({ open, onOpenChange }: { open: boolean; onOpenCha
     try {
       await saveCurrent();
       if (user) {
-        await saveToCloud(projectSnapshot(useProject.getState()), user.id);
+        try { await saveToCloud(projectSnapshot(useProject.getState()), user.id); }
+        catch (error) {
+          await refreshLocal();
+          toast.warning("Font saved on this device; account sync failed.", {
+            description: error instanceof Error ? error.message : "Try saving again when connected.",
+          });
+          return;
+        }
         void queryClient.invalidateQueries({ queryKey: ["cloud", "fonts", user.id] });
       }
       await refreshLocal();

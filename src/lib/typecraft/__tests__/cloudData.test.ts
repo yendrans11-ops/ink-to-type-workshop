@@ -29,4 +29,14 @@ describe("account save format", () => {
     const loaded = fromCloudData(JSON.parse(JSON.stringify(toCloudData(p))));
     expect(loaded.glyphs[slot.id]?.source).toEqual(tile);
   });
+  it("bounds noisy scan encoding without losing any original pixels", () => {
+    const slot = buildTemplateLayout(["latin-upper"], "").slots[0];
+    if (!slot) throw new Error("Missing A slot");
+    const tile = Uint8Array.from({ length: 240 * 240 }, (_, i) => i % 256);
+    const p = { ...emptyProject(), glyphs: { [slot.id]: newGlyphRecord(slot, tile) }, order: [slot.id] };
+    const saved = toCloudData(p);
+    expect(saved.project.glyphs[slot.id]?.scanBase64?.length).toBe(76800);
+    expect(saved.project.glyphs[slot.id]?.scanRle).toBeUndefined();
+    expect(fromCloudData(JSON.parse(JSON.stringify(saved))).glyphs[slot.id]?.source).toEqual(tile);
+  });
 });

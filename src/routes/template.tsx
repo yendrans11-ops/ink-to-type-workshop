@@ -12,7 +12,7 @@ import { CHARSETS } from "@/lib/typecraft/charsets";
 import { downloadBlob, renderTemplateCanvas } from "@/lib/typecraft/imageio";
 import { dataUrlToBytes, jpegsToPdf } from "@/lib/typecraft/pdf";
 import { useProject } from "@/lib/typecraft/store";
-import { buildTemplateLayout, type TemplateFormat } from "@/lib/typecraft/template";
+import { buildTemplateLayout, loadTemplateFonts, type TemplateFormat } from "@/lib/typecraft/template";
 import { Loading } from "@/components/typecraft/EmptyProject";
 import { cn } from "@/lib/utils";
 
@@ -47,13 +47,17 @@ function TemplatePage() {
 
   useEffect(() => {
     if (!hydrated) return;
+    let cancelled = false;
     const t = setTimeout(async () => {
-      await document.fonts.ready;
+      try {
+      await loadTemplateFonts();
+      if (cancelled) return;
       const urls: string[] = [];
       for (let p = 0; p < layout.pageCount; p++) urls.push(renderTemplateCanvas(p, charsetIds, extraChars, ghost, format).toDataURL("image/jpeg", 0.7));
       setPreviews(urls);
+      } catch { if (!cancelled) toast.error("Couldn't load template reference fonts. Please retry when connected."); }
     }, 150);
-    return () => clearTimeout(t);
+    return () => { cancelled = true; clearTimeout(t); };
   }, [hydrated, layout.pageCount, charsetIds, extraChars, ghost, format]);
 
   if (!hydrated) return <Loading />;
@@ -63,7 +67,7 @@ function TemplatePage() {
   const downloadPdf = async () => {
     setBusy(true);
     try {
-      await document.fonts.ready;
+      await loadTemplateFonts();
       const pages = [];
       for (let p = 0; p < layout.pageCount; p++) {
         const c = renderTemplateCanvas(p, charsetIds, extraChars, ghost, format);
@@ -78,12 +82,15 @@ function TemplatePage() {
     }
   };
 
-  const downloadPng = (page: number) =>
-    renderTemplateCanvas(page, charsetIds, extraChars, ghost, format).toBlob((b) => b && downloadBlob(b, `typecraft-${ipad ? "ipad-" : ""}template-p${page + 1}.png`), "image/png");
+  const downloadPng = async (page: number) => {
+    try {
+      await loadTemplateFonts();
+      renderTemplateCanvas(page, charsetIds, extraChars, ghost, format).toBlob((b) => b && downloadBlob(b, `typecraft-${ipad ? "ipad-" : ""}template-p${page + 1}.png`), "image/png");
+    } catch { toast.error("Couldn't load template reference fonts. Please retry when connected."); }
+  };
   const downloadAllPngs = async () => {
-    await document.fonts.ready;
     for (let p = 0; p < layout.pageCount; p++) {
-      downloadPng(p);
+      await downloadPng(p);
       await new Promise((r) => setTimeout(r, 400));
     }
   };

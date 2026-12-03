@@ -32,7 +32,14 @@ export function SaveFontDialog({ open, onOpenChange }: Props) {
     try {
       const saved = await saveFontToLibrary(name, asNewCopy);
       if (user) {
-        await saveToCloud(saved, user.id);
+        try { await saveToCloud(saved, user.id); }
+        catch (error) {
+          toast.warning(`Saved "${saved.meta.familyName}" on this device; account sync failed.`, {
+            description: error instanceof Error ? error.message : "Try saving again when connected.",
+          });
+          onOpenChange(false);
+          return;
+        }
         void queryClient.invalidateQueries({ queryKey: ["cloud", "fonts", user.id] });
       }
       toast.success(

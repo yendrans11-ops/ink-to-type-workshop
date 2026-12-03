@@ -4,11 +4,21 @@ import { normalizeProject, type GlyphRecord, type ProjectData } from "./store";
 
 export const CLOUD_DATA_VERSION = 1;
 
-export type CloudGlyph = Omit<GlyphRecord, "source"> & { scanRle?: number[] };
+export type CloudGlyph = Omit<GlyphRecord, "source"> & { scanRle?: number[]; scanBase64?: string };
 export type CloudProjectData = { v: typeof CLOUD_DATA_VERSION; project: Omit<ProjectData, "glyphs"> & { glyphs: Record<string, CloudGlyph> } };
 
 const round = (n: number) => Math.round(n * 10000) / 10000;
 const compact = (s: Stroke): Stroke => ({ ...s, pts: s.pts.map(round) });
+const encodeBytes = (tile: Uint8Array): string => {
+  let binary = "";
+  for (const value of tile) binary += String.fromCharCode(value);
+  return btoa(binary);
+};
+const decodeBytes = (encoded: string): Uint8Array => {
+  const binary = atob(encoded);
+  if (binary.length !== 240 * 240) throw new Error("The saved scan is incomplete");
+  return Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+};
 const encodeTile = (tile: Uint8Array): number[] => {
   const out: number[] = [];
   for (let i = 0; i < tile.length;) {
@@ -39,7 +49,14 @@ export function toCloudData(p: ProjectData): CloudProjectData {
     const g = p.glyphs[id];
     if (!g) continue;
     const { source: _tile, ...rest } = g;
-    glyphs[id] = rest.strokes?.length ? { ...rest, strokes: rest.strokes.map(compact) } : { ...rest, ...(g.source ? { scanRle: encodeTile(g.source) } : {}) };
+    if (rest.strokes?.length) {
+      glyphs[id] = { ...rest, strokes: rest.strokes.map(compact) };
+    } else if (g.source) {
+      const scanRle = encodeTile(g.source);
+      const scanBase64 = encodeBytes(g.source);
+      // Noisy scans expand badly as JSON RLE; retain whichever lossless encoding is smaller.
+      glyphs[id] = { ...rest, ...(JSON.stringify(scanRle).length < scanBase64.length ? { scanRle } : { scanBase64 }) };
+    } else glyphs[id] = rest;
   }
   return { v: CLOUD_DATA_VERSION, project: { ...p, glyphs } };
 }
@@ -52,8 +69,8 @@ export function fromCloudData(raw: unknown): ProjectData {
   const glyphs: Record<string, GlyphRecord> = {};
   for (const [id, g] of Object.entries(src.glyphs ?? {})) {
     if (!g || !Number.isInteger(g.unicode) || (g.strokes && (!Array.isArray(g.strokes) || g.strokes.some((s) => !Array.isArray(s.pts) || s.pts.length % 3 !== 0 || s.pts.some((n) => !Number.isFinite(n)))))) throw new Error("The saved drawing is invalid");
-    const { scanRle, ...record } = g;
-    glyphs[id] = { ...record, source: g.strokes?.length ? strokesToTile(g.strokes) : scanRle ? decodeTile(scanRle) : null, traced: g.traced ?? null };
+    const { scanRle, scanBase64, ...record } = g;
+    glyphs[id] = { ...record, source: g.strokes?.length ? strokesToTile(g.strokes) : scanBase64 ? decodeBytes(scanBase64) : scanRle ? decodeTile(scanRle) : null, traced: g.traced ?? null };
   }
   const order = (src.order ?? []).filter((id) => glyphs[id]);
   return normalizeProject({ ...src, glyphs, order });
