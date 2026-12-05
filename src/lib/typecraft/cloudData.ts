@@ -51,7 +51,8 @@ export function toCloudData(p: ProjectData): CloudProjectData {
     const { source: _tile, ...rest } = g;
     if (rest.strokes?.length) {
       glyphs[id] = { ...rest, strokes: rest.strokes.map(compact) };
-    } else if (g.source) {
+    } else if (g.source && !g.traced?.length && !g.empty) {
+      // Traced scans sync as outlines only; the raw paper tile stays on this device to keep saves small.
       const scanRle = encodeTile(g.source);
       const scanBase64 = encodeBytes(g.source);
       // Noisy scans expand badly as JSON RLE; retain whichever lossless encoding is smaller.

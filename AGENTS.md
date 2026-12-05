@@ -51,3 +51,4 @@ use the editor.
 - Load the home page's sample tracing pipeline on demand, not during page import — optional font-processing dependencies must not block the initial screen.
 - Template Tamil references use one repertoire-wide measured em scale and shared body/baseline guides after explicit font loading — wide syllables must not shrink their consonants independently; scan slot geometry stays unchanged.
 - Failed IndexedDB writes retain the pending snapshot; account saves retry authentication/transient failures once and report local success separately — failures must not discard editable work or create unbounded retries.
+- Cloud saves send traced scans as outlines only (raw scan tiles stay in IndexedDB); untraced scans still sync their tile — keeps PDF-template fonts under the upload size limit.
