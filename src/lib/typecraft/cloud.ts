@@ -29,7 +29,7 @@ export async function saveToCloud(p: ProjectData, expectedUserId?: string): Prom
       user_id: u.user.id,
       local_id: p.projectId,
       name: p.meta.familyName.trim() || "Untitled font",
-      data: toCloudData(p) as unknown as Json,
+      data: toCloudData(p) as unknown as NonNullable<Json>,
       glyph_count: drawnGlyphCount(p),
     };
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -72,7 +72,7 @@ export async function renameCloudFont(id: string, name: string, expectedUserId?:
     .from("font_projects")
     .update({
       name: trimmed,
-      data: toCloudData(updated) as unknown as Json,
+      data: toCloudData(updated) as unknown as NonNullable<Json>,
     })
     .eq("id", id);
   if (updateErr) throw updateErr;
