@@ -17,7 +17,7 @@ export type Database = {
       font_projects: {
         Row: {
           created_at: string
-          data: Json
+          data: NonNullable<Json>
           glyph_count: number
           id: string
           local_id: string
@@ -25,9 +25,10 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
-          data?: Json
+          data?: NonNullable<Json>
           glyph_count?: number
           id?: string
           local_id: string
@@ -37,7 +38,7 @@ export type Database = {
         }
         Update: {
           created_at?: string
-          data?: Json
+          data?: NonNullable<Json>
           glyph_count?: number
           id?: string
           local_id?: string
@@ -55,6 +56,7 @@ export type Database = {
           id: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           created_at?: string
