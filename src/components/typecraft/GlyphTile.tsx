@@ -17,7 +17,7 @@ const U = UNITS_PER_EM;
 export function glyphThumbPath(g: GlyphRecord | undefined): string {
   if (!g) return "";
   const strokes = g.strokes ?? [];
-  if (strokes.length && !strokes.some((s) => s.erase)) {
+  if (!g.scanOutline && strokes.length && !strokes.some((s) => s.erase)) {
     return strokes
       .map((s) => strokeOutline(s))
       .filter((poly) => poly.length > 2)

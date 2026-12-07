@@ -1056,6 +1056,9 @@ function CharacterWorkspace({
             </div>
           </div>
 
+          {(glyph?.scanOutline || (!glyph?.strokes && laid)) && (
+            <p className="hidden md:block text-xs text-muted-foreground">Original scan protected. Undo, eraser and Clear affect only touch-ups.</p>
+          )}
           {/* Bottom Actions: Undo / Redo / Clear */}
           <div className="flex flex-col gap-1 border-t pt-2 md:flex-row">
             <Button
@@ -1143,6 +1146,7 @@ function CharacterWorkspace({
                   ghostTamil={tamil}
                   ghostOpacity={guideOpacity}
                   underlay={underlay}
+                  scanOutline={glyph?.scanOutline ?? (!glyph?.strokes ? laid : null)}
                   outline={outline ? laid : null}
                   bearings={outline && bb && !slot.isMark && glyph ? { left: bb.xMin - glyph.params.lsb, right: bb.xMax + glyph.params.rsb } : null}
                   onUndo={undo}

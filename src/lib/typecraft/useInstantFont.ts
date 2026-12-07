@@ -23,7 +23,7 @@ export function toCanvasGlyph(g: GlyphRecord): CanvasGlyph | null {
     name: latinLig ? latinLig.name : g.name,
     ...(latinLig ? { components: latinLig.seq } : null),
   };
-  if (!g.vectorEdited && g.strokes?.length && !g.strokes.some((s) => s.erase)) {
+  if (!g.scanOutline && !g.vectorEdited && g.strokes?.length && !g.strokes.some((s) => s.erase)) {
     return { ...side, polygons: g.strokes.map((s) => strokeOutline(s).map(([x, y]): P => [x * CANVAS_EM, y * CANVAS_EM])) };
   }
   if (g.traced?.length) return { ...side, contours: mapContours(g.traced, (p) => fontToCanvas(p)) };

@@ -23,6 +23,8 @@ export type GlyphRecord = {
   params: GlyphParams;
   /** Pen strokes when the glyph was drawn in the app (Draw page); absent for scanned glyphs. */
   strokes?: Stroke[];
+  /** Original scanned outline, kept unchanged when drawing additive touch-ups. */
+  scanOutline?: Contour[];
   /** True when contours were directly edited in the Vector Bézier Studio. */
   vectorEdited?: boolean;
 };
@@ -232,7 +234,8 @@ export const useProject = create<ProjectState>()(
       drawGlyph: (slot, source, strokes) =>
         set((s) => {
           const prev = s.glyphs[slot.id];
-          const rec = prev ? { ...prev, source, strokes, vectorEdited: false } : { ...newGlyphRecord(slot, source), strokes };
+          const scanOutline = prev?.scanOutline ?? (!prev?.strokes && prev?.traced?.length && !prev.empty ? prev.traced : undefined);
+          const rec = prev ? { ...prev, source, strokes, vectorEdited: false, ...(scanOutline ? { scanOutline } : {}) } : { ...newGlyphRecord(slot, source), strokes };
           return { glyphs: { ...s.glyphs, [slot.id]: rec }, order: prev ? s.order : [...s.order, slot.id] };
         }),
       ingestTiles: (tiles) =>
@@ -241,7 +244,7 @@ export const useProject = create<ProjectState>()(
           for (const { slot, source } of tiles) {
             const prev = glyphs[slot.id];
             if (prev) {
-              const { strokes: _drawn, ...rest } = prev; // a scan replaces in-app drawing
+              const { strokes: _drawn, scanOutline: _base, ...rest } = prev; // a new scan replaces drawing and its old base
               glyphs[slot.id] = { ...rest, source, traced: null };
             } else glyphs[slot.id] = newGlyphRecord(slot, source);
           }

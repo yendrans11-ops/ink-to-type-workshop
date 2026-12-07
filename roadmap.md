@@ -47,3 +47,7 @@
 - [ ] Verify email/password changes end-to-end — temporary account password setup returned an account-service Internal Server Error; email confirmation requires mailbox access
 - [ ] Future payment fulfillment/refund access — deferred with payments until build completion
 - [x] Provide preview test checklist, including successful and declined test cards
+
+## Uploaded glyph touch-ups
+- [x] Preserve base outlines with editable touch-up strokes across drawing, preview, save and export
+- [x] Verify preservation, undo and reopening

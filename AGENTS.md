@@ -52,3 +52,5 @@ use the editor.
 - Template Tamil references use one repertoire-wide measured em scale and shared body/baseline guides after explicit font loading — wide syllables must not shrink their consonants independently; scan slot geometry stays unchanged.
 - Failed IndexedDB writes retain the pending snapshot; account saves retry authentication/transient failures once and report local success separately — failures must not discard editable work or create unbounded retries.
 - Cloud saves send traced scans as outlines only (raw scan tiles stay in IndexedDB); untraced scans still sync their tile — keeps PDF-template fonts under the upload size limit.
+
+- Uploaded glyph touch-ups retain an immutable `scanOutline`; retracing combines it with only the new stroke contours, and Draw renders it below live ink — preserves scanned geometry through undo and account reopening.

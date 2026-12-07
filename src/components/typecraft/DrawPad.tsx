@@ -76,6 +76,7 @@ type Props = {
   ghostOpacity?: number | undefined;
   underlay?: string | null;
   outline?: Contour[] | null;
+  scanOutline?: Contour[] | null;
   bearings?: { left: number; right: number } | null;
   onUndo?: (() => void) | undefined;
   onRedo?: (() => void) | undefined;
@@ -188,6 +189,7 @@ export function DrawPad({
   ghostOpacity = 0.2,
   underlay,
   outline,
+  scanOutline,
   bearings,
   onUndo,
   onRedo,
@@ -1346,6 +1348,11 @@ export function DrawPad({
           )}
         </svg>
         {underlay && <img src={underlay} alt="" className="pointer-events-none absolute inset-0 size-full opacity-35 mix-blend-multiply" />}
+        {scanOutline && (
+          <svg viewBox={`${PAD_X0} ${PAD_Y0} ${PAD_SPAN} ${PAD_SPAN}`} className="pointer-events-none absolute inset-0 size-full" aria-hidden>
+            <path data-testid="scan-ink" d={toSvgD(scanOutline, ([x, y]) => [x, TILE_ASCENDER - y], 1)} className="fill-foreground stroke-none" fillRule="nonzero" />
+          </svg>
+        )}
         <canvas
           ref={canvasRef}
           className={cn(
@@ -1361,7 +1368,7 @@ export function DrawPad({
           role="img"
         />
         <svg viewBox={`${PAD_X0} ${PAD_Y0} ${PAD_SPAN} ${PAD_SPAN}`} className="pointer-events-none absolute inset-0 size-full" aria-hidden>
-          {outline && outline.length > 0 && (
+          {!scanOutline && outline && outline.length > 0 && (
             <path d={toSvgD(outline, ([x, y]) => [x, TILE_ASCENDER - y], 1)} className={strokes.length ? "fill-proof/10 stroke-proof" : "fill-foreground stroke-none"} strokeWidth={2.5} fillRule="nonzero" />
           )}
           {bearings && (

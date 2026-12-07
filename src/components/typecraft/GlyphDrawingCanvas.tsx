@@ -125,6 +125,7 @@ export function GlyphDrawingCanvas({ slot, glyph, metrics, onSave, onPrev, onNex
           metrics={metrics}
           ghost={ghost ? charText(slot.cp) : null}
           ghostTamil={isTamilCp(slot.cp)}
+          scanOutline={glyph?.scanOutline ?? (!glyph?.strokes ? glyph?.traced ?? null : null)}
           onUndo={undo}
           onRedo={redoOne}
           onToggleTool={() => setTool(tool === "pen" ? "eraser" : "pen")}

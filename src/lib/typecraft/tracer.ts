@@ -11,7 +11,11 @@ export async function retraceGlyph(id: string) {
   glyphVersion.set(id, v);
   const { glyphs, preprocess, setTraced } = useProject.getState();
   const g = glyphs[id];
-  if (!g?.source && !g?.strokes?.length) return;
+  if (!g?.source && !g?.strokes?.length && !g?.scanOutline) return;
+  if (g.scanOutline && !g.strokes?.length) {
+    setTraced(id, g.scanOutline, g.scanOutline.length === 0);
+    return;
+  }
   const ov = {
     weight: g.params.weight,
     smoothing: g.params.smoothing,
@@ -23,7 +27,10 @@ export async function retraceGlyph(id: string) {
         return traceTile(tile, preprocess, ov, TILE, pad);
       })()
     : await traceTile(g.source!, preprocess, ov);
-  if (glyphVersion.get(id) === v) setTraced(id, contours, empty);
+  if (glyphVersion.get(id) === v) {
+    const combined = [...(g.scanOutline ?? []), ...contours];
+    setTraced(id, combined, g.scanOutline?.length ? false : empty);
+  }
 }
 
 export async function retraceAll(ids?: string[]) {
