@@ -15,7 +15,7 @@ import { DEFAULT_LASSO_THRESHOLD, LASSO_THRESHOLD_MAX, LASSO_THRESHOLD_MIN, type
 
 export type { CaliperMode, CapStyle, CornerStyle, SerifBracketStyle, TerminalStyle };
 export type PenStyle = "pen" | "brush" | "calligraphy" | "flat";
-export type ActiveDrawTool = "pen" | "eraser" | "lasso" | "select";
+export type ActiveDrawTool = "pen" | "eraser" | "lasso" | "select" | "move";
 export type CaliperPresetId = "old-style" | "transitional" | "modern-didone" | "slab-serif";
 export type EdgeTemplateId = "sans" | "serif" | "modern" | "slab" | "round";
 
@@ -190,7 +190,9 @@ export function normalizePenSettings(value: Partial<PenSettings>): PenSettings {
 
 export function normalizeToolSettings(value: Partial<ToolSettings>): ToolSettings {
   const tool: ActiveDrawTool =
-    value.tool === "eraser" || value.tool === "lasso" || value.tool === "select" ? value.tool : "pen";
+    value.tool === "eraser" || value.tool === "lasso" || value.tool === "select" || value.tool === "move"
+      ? value.tool
+      : "pen";
   const lassoCloseMode: CloseMode =
     value.lassoCloseMode === "far" || value.lassoCloseMode === "off" ? value.lassoCloseMode : "always";
   const lassoThreshold = Number.isFinite(value.lassoThreshold)

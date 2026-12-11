@@ -17,6 +17,8 @@ import {
 } from "../vectorEditor";
 import { TransformBox, hitTestTransformBox } from "@/components/typecraft/TransformBox";
 import { GlyphCanvas } from "@/components/typecraft/GlyphCanvas";
+import { VectorPenPad } from "@/components/typecraft/VectorPenPad";
+import { penPathsToSvgD, type VectorPath as PenVectorPath } from "../vectorPenEngine";
 
 beforeAll(() => {
   if (typeof globalThis.ResizeObserver === "undefined") {
@@ -503,6 +505,105 @@ describe("Studio Vector Suite", () => {
       // Handles were swapped on r0 so previous inHandle became outgoing handle
       expect(statePaths[0]!.nodes[1]!.outHandle).toEqual({ x: 100, y: 180 });
       expect(statePaths[0]!.nodes[1]!.inHandle).toEqual({ x: 140, y: 220 });
+    } finally {
+      getCtxSpy.mockRestore();
+      globalThis.ResizeObserver = origRO;
+    }
+  });
+
+  it("compiles multiple closed paths with penPathsToSvgD and renders compound evenodd solid fill in VectorPenPad", () => {
+    const outer: PenVectorPath = {
+      id: "outer",
+      closed: true,
+      nodes: [
+        { id: "o0", point: { x: 100, y: 100 }, type: "corner" },
+        { id: "o1", point: { x: 600, y: 100 }, type: "corner" },
+        { id: "o2", point: { x: 600, y: 700 }, type: "corner" },
+        { id: "o3", point: { x: 100, y: 700 }, type: "corner" },
+      ],
+    };
+    const innerHole: PenVectorPath = {
+      id: "inner",
+      closed: true,
+      nodes: [
+        { id: "i0", point: { x: 250, y: 250 }, type: "corner" },
+        { id: "i1", point: { x: 450, y: 250 }, type: "corner" },
+        { id: "i2", point: { x: 450, y: 550 }, type: "corner" },
+        { id: "i3", point: { x: 250, y: 550 }, type: "corner" },
+      ],
+    };
+
+    const compoundD = penPathsToSvgD([outer, innerHole]);
+    expect(compoundD).toBe("M100 100L600 100L600 700L100 700ZM250 250L450 250L450 550L250 550Z");
+    expect(compoundD.match(/M/g)).toHaveLength(2);
+    expect(compoundD.match(/Z/g)).toHaveLength(2);
+
+    const origRO = globalThis.ResizeObserver;
+    const getCtxSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
+      return {
+        canvas: this,
+        setTransform: vi.fn(),
+        clearRect: vi.fn(),
+        save: vi.fn(),
+        restore: vi.fn(),
+        beginPath: vi.fn(),
+        moveTo: vi.fn(),
+        lineTo: vi.fn(),
+        stroke: vi.fn(),
+        fill: vi.fn(),
+        fillRect: vi.fn(),
+        roundRect: vi.fn(),
+        setLineDash: vi.fn(),
+        measureText: vi.fn(() => ({ width: 48 })),
+        arc: vi.fn(),
+        fillText: vi.fn(),
+      } as unknown as RenderingContext;
+    });
+    globalThis.ResizeObserver = class {
+      private cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+      }
+      observe(target: Element) {
+        this.cb([{ target, contentRect: { width: 600, height: 600 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      const { container } = render(
+        <VectorPenPad
+          initialContours={[
+            {
+              start: [100, 100],
+              segs: [
+                { t: "L", p: [600, 100] },
+                { t: "L", p: [600, 700] },
+                { t: "L", p: [100, 700] },
+                { t: "L", p: [100, 100] },
+              ],
+            },
+            {
+              start: [250, 250],
+              segs: [
+                { t: "L", p: [450, 250] },
+                { t: "L", p: [450, 550] },
+                { t: "L", p: [250, 550] },
+                { t: "L", p: [250, 250] },
+              ],
+            },
+          ]}
+          metrics={{ ...DEFAULT_METRICS }}
+          ghost="O"
+          onContoursChange={() => {}}
+        />,
+      );
+
+      const compoundFill = container.querySelector('svg path[fill-rule="evenodd"]');
+      expect(compoundFill).toBeTruthy();
+      expect(compoundFill?.getAttribute("class")).toContain("fill-foreground/90");
+      expect(compoundFill?.getAttribute("d")?.match(/Z/g)).toHaveLength(2);
     } finally {
       getCtxSpy.mockRestore();
       globalThis.ResizeObserver = origRO;

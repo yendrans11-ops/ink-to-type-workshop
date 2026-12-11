@@ -6,8 +6,9 @@ import type { Contour } from "./contours";
 import { DEFAULT_CHARSETS, glyphNameFor } from "./charsets";
 import { DEFAULT_META, type FontMeta, type Metrics } from "./font";
 import { DEFAULT_PARAMS, type GlyphParams } from "./layout";
-import type { Stroke } from "./drawing";
+import { strokesToTile, type Stroke } from "./drawing";
 import type { Slot, TemplateFormat } from "./template";
+import { retraceGlyph } from "./tracer";
 import type { Preprocess } from "./trace";
 import type { GrayImage, Pt } from "./vision";
 
@@ -87,6 +88,8 @@ type ProjectState = ProjectData & {
   setTemplateFormat: (f: TemplateFormat) => void;
   /** Stores a glyph drawn on the Draw page: its rendered tile plus the strokes so it can be edited later. */
   drawGlyph: (slot: Slot, source: Uint8Array, strokes: Stroke[]) => void;
+  /** Replaces drawn strokes and optional base scanned outline together in one update. */
+  replaceGlyphGeometry: (slotId: string, strokes: Stroke[], scanOutline?: Contour[] | null, slot?: Slot) => void;
   ingestTiles: (tiles: { slot: Slot; source: Uint8Array }[]) => void;
   setTraced: (id: string, traced: Contour[], empty: boolean) => void;
   setVectorContours: (id: string, traced: Contour[], paramsPatch?: Partial<GlyphParams>, slot?: Slot) => void;
@@ -190,7 +193,7 @@ export async function flushProjectWrite(): Promise<void> {
 
 export const useProject = create<ProjectState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       ...emptyProject(),
       hydrated: false,
       selectedId: null,
@@ -238,6 +241,43 @@ export const useProject = create<ProjectState>()(
           const rec = prev ? { ...prev, source, strokes, vectorEdited: false, ...(scanOutline ? { scanOutline } : {}) } : { ...newGlyphRecord(slot, source), strokes };
           return { glyphs: { ...s.glyphs, [slot.id]: rec }, order: prev ? s.order : [...s.order, slot.id] };
         }),
+      replaceGlyphGeometry: (slotId, strokes, scanOutline, slot) => {
+        set((s) => {
+          const prev = s.glyphs[slotId];
+          if (!prev && !slot) return s;
+          const nextScan =
+            scanOutline !== undefined
+              ? scanOutline ?? undefined
+              : prev?.scanOutline ?? (!prev?.strokes && prev?.traced?.length && !prev?.empty ? prev?.traced : undefined);
+          if (!prev && slot) {
+            const created: GlyphRecord = {
+              ...newGlyphRecord(slot, strokesToTile(strokes)),
+              strokes,
+              vectorEdited: false,
+              ...(nextScan ? { scanOutline: nextScan } : null),
+            };
+            return {
+              glyphs: { ...s.glyphs, [slotId]: created },
+              order: s.order.includes(slotId) ? s.order : [...s.order, slotId],
+            };
+          }
+          const { scanOutline: _prevScan, ...rest } = prev!;
+          const nextGlyph: GlyphRecord = {
+            ...rest,
+            strokes,
+            ...(strokes.length ? { source: strokesToTile(strokes) } : null),
+            vectorEdited: false,
+            ...(nextScan ? { scanOutline: nextScan } : null),
+          };
+          return {
+            glyphs: { ...s.glyphs, [slotId]: nextGlyph },
+          };
+        });
+        const updated = get().glyphs[slotId];
+        if (updated) {
+          void retraceGlyph(slotId);
+        }
+      },
       ingestTiles: (tiles) =>
         set((s) => {
           const glyphs = { ...s.glyphs };

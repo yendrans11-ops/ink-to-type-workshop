@@ -13,6 +13,7 @@ import {
   Lasso,
   ListChecks,
   MousePointer2,
+  Move,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
@@ -41,8 +42,8 @@ import { NodeStylePanel, type NodeInspectorData } from "@/components/typecraft/N
 import { InstallProfileButton } from "@/components/typecraft/InstallProfileButton";
 import { Loading } from "@/components/typecraft/EmptyProject";
 import { CHARSETS, formatCodepoint } from "@/lib/typecraft/charsets";
-import { bboxOf } from "@/lib/typecraft/contours";
-import { BRUSH_MAX, BRUSH_MIN, strokesToTile, type Stroke } from "@/lib/typecraft/drawing";
+import { bboxOf, type Contour } from "@/lib/typecraft/contours";
+import { BRUSH_MAX, BRUSH_MIN, strokesToTile, translateUnifiedGeometry, type Stroke } from "@/lib/typecraft/drawing";
 import type { Metrics } from "@/lib/typecraft/font";
 import { layoutGlyph } from "@/lib/typecraft/layout";
 import { flushProjectWrite, useProject, type GlyphRecord } from "@/lib/typecraft/store";
@@ -603,8 +604,9 @@ function CharacterWorkspace({
   drawer,
 }: WorkspaceProps) {
   const [strokes, setStrokes] = useState<Stroke[]>(() => glyph?.strokes ?? []);
-  const [undoStack, setUndoStack] = useState<Stroke[][]>([]);
-  const [redoStack, setRedoStack] = useState<Stroke[][]>([]);
+  type HistorySnapshot = { strokes: Stroke[]; scanOutline?: Contour[] | null };
+  const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<HistorySnapshot[]>([]);
   const strokesRef = useRef(strokes);
   strokesRef.current = strokes;
   const undoStackRef = useRef(undoStack);
@@ -614,13 +616,18 @@ function CharacterWorkspace({
   const [nodeInspector, setNodeInspector] = useState<NodeInspectorData | null>(null);
   const pending = useRef<{ t: ReturnType<typeof setTimeout>; list: Stroke[] } | null>(null);
   const scanned = !!glyph?.source && !glyph.strokes;
+  const replaceGlyphGeometry = useProject((s) => s.replaceGlyphGeometry);
+  const laid = glyph?.traced?.length && !glyph.empty ? glyph.traced : null;
+  const activeScanOutline = glyph?.scanOutline ?? (!glyph?.strokes ? laid : null);
+  const activeScanOutlineRef = useRef<Contour[] | null>(activeScanOutline);
+  activeScanOutlineRef.current = activeScanOutline;
 
   useEffect(() => {
     setNodeInspector(null);
   }, [slot.id]);
   const underlay = useMemo(
-    () => (scanned && glyph?.source && !strokes.length ? tileToDataUrl(glyph.source) : null),
-    [scanned, glyph?.source, strokes.length],
+    () => (scanned && !glyph?.scanOutline && glyph?.source && !strokes.length ? tileToDataUrl(glyph.source) : null),
+    [scanned, glyph?.scanOutline, glyph?.source, strokes.length],
   );
 
   const commitNow = useCallback(
@@ -646,7 +653,10 @@ function CharacterWorkspace({
   const update = useCallback(
     (list: Stroke[], pushStage = false) => {
       if (pushStage) {
-        const nextUndo = [...undoStackRef.current.slice(-59), strokesRef.current];
+        const nextUndo = [
+          ...undoStackRef.current.slice(-59),
+          { strokes: strokesRef.current, scanOutline: activeScanOutlineRef.current },
+        ];
         undoStackRef.current = nextUndo;
         redoStackRef.current = [];
         setUndoStack(nextUndo);
@@ -660,9 +670,32 @@ function CharacterWorkspace({
     [flush],
   );
 
+  const updateGeometry = useCallback(
+    (nextStrokes: Stroke[], nextScanOutline?: Contour[] | null, pushStage = true) => {
+      if (pending.current) {
+        clearTimeout(pending.current.t);
+        pending.current = null;
+      }
+      if (pushStage) {
+        const nextUndo = [
+          ...undoStackRef.current.slice(-59),
+          { strokes: strokesRef.current, scanOutline: activeScanOutlineRef.current },
+        ];
+        undoStackRef.current = nextUndo;
+        redoStackRef.current = [];
+        setUndoStack(nextUndo);
+        setRedoStack([]);
+      }
+      strokesRef.current = nextStrokes;
+      setStrokes(nextStrokes);
+      replaceGlyphGeometry(slot.id, nextStrokes, nextScanOutline, slot);
+    },
+    [replaceGlyphGeometry, slot],
+  );
+
   const undo = useCallback(() => {
     const stack = undoStackRef.current;
-    const cur = strokesRef.current;
+    const cur: HistorySnapshot = { strokes: strokesRef.current, scanOutline: activeScanOutlineRef.current };
     if (stack.length > 0) {
       const prev = stack[stack.length - 1]!;
       const nextUndo = stack.slice(0, -1);
@@ -671,28 +704,37 @@ function CharacterWorkspace({
       redoStackRef.current = nextRedo;
       setUndoStack(nextUndo);
       setRedoStack(nextRedo);
-      update(prev, false);
+      if (prev.scanOutline !== undefined || cur.scanOutline !== null) {
+        updateGeometry(prev.strokes, prev.scanOutline, false);
+      } else {
+        update(prev.strokes, false);
+      }
       return;
     }
-    if (!cur.length) return;
+    if (!cur.strokes.length) return;
     const nextRedo = [...redoStackRef.current, cur];
     redoStackRef.current = nextRedo;
     setRedoStack(nextRedo);
-    update(cur.slice(0, -1), false);
-  }, [update]);
+    update(cur.strokes.slice(0, -1), false);
+  }, [update, updateGeometry]);
 
   const redoOne = useCallback(() => {
     const r = redoStackRef.current;
     if (!r.length) return;
     const next = r[r.length - 1]!;
     const nextRedo = r.slice(0, -1);
-    const nextUndo = [...undoStackRef.current.slice(-59), strokesRef.current];
+    const cur: HistorySnapshot = { strokes: strokesRef.current, scanOutline: activeScanOutlineRef.current };
+    const nextUndo = [...undoStackRef.current.slice(-59), cur];
     undoStackRef.current = nextUndo;
     redoStackRef.current = nextRedo;
     setUndoStack(nextUndo);
     setRedoStack(nextRedo);
-    update(next, false);
-  }, [update]);
+    if (next.scanOutline !== undefined || cur.scanOutline !== null) {
+      updateGeometry(next.strokes, next.scanOutline, false);
+    } else {
+      update(next.strokes, false);
+    }
+  }, [update, updateGeometry]);
 
   const saveAndNavigate = useCallback(
     (direction: "prev" | "next" | "nextEmpty") => {
@@ -701,7 +743,7 @@ function CharacterWorkspace({
         const list = pending.current.list;
         pending.current = null;
         commitNow(list);
-      } else {
+      } else if (strokes.length > 0 || !glyph?.scanOutline) {
         commitNow(strokes);
       }
       void flushProjectWrite();
@@ -709,7 +751,7 @@ function CharacterWorkspace({
       else if (direction === "next") onNext();
       else onNextEmpty();
     },
-    [commitNow, strokes, onPrev, onNext, onNextEmpty],
+    [commitNow, glyph?.scanOutline, strokes, onPrev, onNext, onNextEmpty],
   );
 
   useEffect(() => {
@@ -723,27 +765,48 @@ function CharacterWorkspace({
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
         e.preventDefault();
         redoOne();
-      } else if (e.key === "[" || e.key === "ArrowLeft") {
+      } else if (
+        tool === "move" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 0.02 : 0.005;
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        if (strokesRef.current.length > 0 || (activeScanOutlineRef.current?.length ?? 0) > 0) {
+          const { strokes: nextStrokes, scanOutline: nextScanOutline } = translateUnifiedGeometry(
+            strokesRef.current,
+            activeScanOutlineRef.current,
+            dx,
+            dy,
+          );
+          updateGeometry(nextStrokes, nextScanOutline, true);
+        }
+      } else if ((e.key === "[" || e.key === "ArrowLeft") && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         saveAndNavigate("prev");
-      } else if (e.key === "]" || e.key === "ArrowRight") {
+      } else if ((e.key === "]" || e.key === "ArrowRight") && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         saveAndNavigate("next");
-      } else if (e.key === "e" && !e.metaKey && !e.ctrlKey) {
+      } else if (e.key === "e" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         setTool("eraser");
-      } else if (e.key === "p" && !e.metaKey && !e.ctrlKey) {
+      } else if (e.key === "p" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         setTool("pen");
-      } else if (e.key === "a" && !e.metaKey && !e.ctrlKey) {
+      } else if (e.key === "a" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         setTool("select");
-      } else if (e.key === "l" && !e.metaKey && !e.ctrlKey) {
+      } else if ((e.key.toLowerCase() === "v" || e.key.toLowerCase() === "m") && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        setTool("move");
+      } else if (e.key === "l" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         setTool("lasso");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redoOne, saveAndNavigate, setTool]);
+  }, [tool, undo, redoOne, saveAndNavigate, setTool, updateGeometry]);
 
-  const laid = glyph?.traced?.length && !glyph.empty ? glyph.traced : null;
   const bb = laid ? bboxOf(laid) : null;
   const tamil = isTamilCp(slot.cp);
 
@@ -930,7 +993,7 @@ function CharacterWorkspace({
           className="scrollbar-thin flex w-14 sm:w-16 md:w-56 flex-none flex-col justify-between gap-2 overflow-y-auto overscroll-contain border-r bg-card/60 p-1.5 sm:p-2 backdrop-blur"
         >
           <div className="space-y-2.5">
-            {/* Primary Tool Selectors (Pen, Select, Eraser, Lasso Fill) */}
+            {/* Primary Tool Selectors (Pen, Move, Select, Eraser, Lasso Fill) */}
             <div className="flex flex-col gap-1" role="group" aria-label="Tool">
               <Button
                 type="button"
@@ -943,6 +1006,18 @@ function CharacterWorkspace({
               >
                 <PenLine className="size-4 shrink-0" />
                 <span className="hidden md:inline text-sm">Pen</span>
+              </Button>
+              <Button
+                type="button"
+                variant={tool === "move" ? "default" : "outline"}
+                className="h-10 w-full justify-center md:justify-start gap-2 px-0 md:px-2.5 touch-manipulation"
+                onClick={() => setTool("move")}
+                aria-pressed={tool === "move"}
+                aria-label="Move Letter"
+                title="Move Tool (V / M): Select and drag to reposition entire letter"
+              >
+                <Move className="size-4 shrink-0" />
+                <span className="hidden md:inline text-sm">Move</span>
               </Button>
               <Button
                 type="button"
@@ -1121,6 +1196,7 @@ function CharacterWorkspace({
                   strokes={strokes}
                   onStroke={(s) => update([...strokesRef.current, s], true)}
                   onReplaceStrokes={(next) => update(next, true)}
+                  onReplaceGeometry={(nextStrokes, nextScanOutline) => updateGeometry(nextStrokes, nextScanOutline, true)}
                   tool={tool}
                   brush={brush}
                   smooth={smooth}
@@ -1146,7 +1222,7 @@ function CharacterWorkspace({
                   ghostTamil={tamil}
                   ghostOpacity={guideOpacity}
                   underlay={underlay}
-                  scanOutline={glyph?.scanOutline ?? (!glyph?.strokes ? laid : null)}
+                  scanOutline={activeScanOutline}
                   outline={outline ? laid : null}
                   bearings={outline && bb && !slot.isMark && glyph ? { left: bb.xMin - glyph.params.lsb, right: bb.xMax + glyph.params.rsb } : null}
                   onUndo={undo}

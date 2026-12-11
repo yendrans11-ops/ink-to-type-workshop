@@ -1,13 +1,15 @@
 // Square Apple Pencil / touch / mouse drawing surface spanning the whole em, with the project's metric guides.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toSvgD, type Contour } from "@/lib/typecraft/contours";
 import {
   CANVAS_HEADROOM,
   CANVAS_SIDE_PAD,
   compactStroke,
+  computeCombinedBounds,
   nibWidth,
   paintStroke,
   paintStrokes,
+  translateUnifiedGeometry,
   unitsToPadY,
   type CaliperMode,
   type CapStyle,
@@ -41,12 +43,13 @@ import {
   type StrokePoint,
 } from "@/lib/typecraft/quickShape";
 
-export type DrawTool = "pen" | "eraser" | "lasso" | "select";
+export type DrawTool = "pen" | "eraser" | "lasso" | "select" | "move";
 
 type Props = {
   strokes: Stroke[];
   onStroke: (s: Stroke) => void;
   onReplaceStrokes?: (next: Stroke[]) => void;
+  onReplaceGeometry?: (strokes: Stroke[], scanOutline?: Contour[] | null) => void;
   tool: DrawTool;
   brush: number;
   smooth: number;
@@ -131,6 +134,16 @@ type ActiveStrokeState = {
   snapped: SnappedShapeState | null;
 };
 
+type MoveDragState = {
+  pointerId: number;
+  pointerType: string;
+  startClient: { x: number; y: number };
+  rect: DOMRect;
+  baseStrokes: Stroke[];
+  baseScanOutline: Contour[] | null;
+  moved: boolean;
+};
+
 const QUICKSHAPE_DRIFT_PX = MAX_JITTER_RADIUS;
 
 function isClosedFreehandLoop(pts: number[], closeTol: number): boolean {
@@ -160,6 +173,7 @@ export function DrawPad({
   strokes,
   onStroke,
   onReplaceStrokes,
+  onReplaceGeometry,
   tool,
   brush,
   smooth,
@@ -207,6 +221,15 @@ export function DrawPad({
   const viewRef = useRef(view);
   viewRef.current = view;
   const active = useRef<ActiveStrokeState | null>(null);
+  const moveDragRef = useRef<MoveDragState | null>(null);
+  const [liveStrokes, setLiveStrokes] = useState<Stroke[] | null>(null);
+  const liveStrokesRef = useRef<Stroke[] | null>(null);
+  liveStrokesRef.current = liveStrokes;
+  const [liveScanOutline, setLiveScanOutline] = useState<Contour[] | null | undefined>(undefined);
+  const liveScanOutlineRef = useRef<Contour[] | null | undefined>(undefined);
+  liveScanOutlineRef.current = liveScanOutline;
+  const [isMoving, setIsMoving] = useState(false);
+  const [isLetterSelected, setIsLetterSelected] = useState(false);
   const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [lastJoinedIdx, setLastJoinedIdx] = useState<number | null>(null);
@@ -216,6 +239,8 @@ export function DrawPad({
   const lastTouchDotRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const strokesRef = useRef(strokes);
   strokesRef.current = strokes;
+  const scanOutlineRef = useRef(scanOutline);
+  scanOutlineRef.current = scanOutline;
   const snapConfigRef = useRef({
     tool,
     brush,
@@ -249,6 +274,10 @@ export function DrawPad({
     serifBracket,
   };
 
+  const onReplaceStrokesRef = useRef(onReplaceStrokes);
+  onReplaceStrokesRef.current = onReplaceStrokes;
+  const onReplaceGeometryRef = useRef(onReplaceGeometry);
+  onReplaceGeometryRef.current = onReplaceGeometry;
   const onUndoRef = useRef(onUndo);
   onUndoRef.current = onUndo;
   const onRedoRef = useRef(onRedo);
@@ -298,7 +327,8 @@ export function DrawPad({
     c.clearRect(0, 0, px, px);
     c.save();
     applyPadTransform(c);
-    paintStrokes(c, extra ? [...strokes, extra] : strokes, px, ink());
+    const current = liveStrokesRef.current ?? strokes;
+    paintStrokes(c, extra ? [...current, extra] : current, px, ink());
     c.restore();
   };
 
@@ -541,9 +571,33 @@ export function DrawPad({
     redraw();
   }, [px]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const displayedStrokes = liveStrokes ?? strokes;
+  const displayedScanOutline = liveScanOutline !== undefined ? liveScanOutline : scanOutline;
+  const combinedBounds = useMemo(
+    () => computeCombinedBounds(displayedStrokes, displayedScanOutline),
+    [displayedStrokes, displayedScanOutline],
+  );
+  const hasCombinedBounds = combinedBounds !== null;
+
   useEffect(() => {
     if (!active.current) redraw();
-  }, [strokes]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [strokes, liveStrokes]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (tool === "move") {
+      setIsLetterSelected(hasCombinedBounds);
+    } else {
+      setIsLetterSelected(false);
+      if (moveDragRef.current || liveStrokesRef.current !== null || liveScanOutlineRef.current !== undefined || isMoving) {
+        moveDragRef.current = null;
+        liveStrokesRef.current = null;
+        liveScanOutlineRef.current = undefined;
+        setLiveStrokes(null);
+        setLiveScanOutline(undefined);
+        setIsMoving(false);
+      }
+    }
+  }, [tool, hasCombinedBounds, isMoving]);
 
   // Multi-finger gesture listener (2-finger pan/pinch-zoom, 2-finger tap undo, 3-finger tap redo with palm rejection guard)
   useEffect(() => {
@@ -607,6 +661,15 @@ export function DrawPad({
             cancelAnimationFrame(frame.current);
             frame.current = 0;
           }
+          redraw();
+        }
+        if (moveDragRef.current && moveDragRef.current.pointerType === "touch") {
+          moveDragRef.current = null;
+          liveStrokesRef.current = null;
+          liveScanOutlineRef.current = undefined;
+          setLiveStrokes(null);
+          setLiveScanOutline(undefined);
+          setIsMoving(false);
           redraw();
         }
 
@@ -678,6 +741,15 @@ export function DrawPad({
             cancelAnimationFrame(frame.current);
             frame.current = 0;
           }
+          redraw();
+        }
+        if (gesture.maxCount >= 2 && moveDragRef.current && moveDragRef.current.pointerType === "touch") {
+          moveDragRef.current = null;
+          liveStrokesRef.current = null;
+          liveScanOutlineRef.current = undefined;
+          setLiveStrokes(null);
+          setLiveScanOutline(undefined);
+          setIsMoving(false);
           redraw();
         }
       }
@@ -955,6 +1027,60 @@ export function DrawPad({
     e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
     const [x, y, rawPressure] = point(e, rect);
+    if (tool === "move") {
+      if (moveDragRef.current) {
+        if (e.pointerType === "pen" && moveDragRef.current.pointerType === "touch") {
+          moveDragRef.current = null;
+          liveStrokesRef.current = null;
+          liveScanOutlineRef.current = undefined;
+          setLiveStrokes(null);
+          setLiveScanOutline(undefined);
+          setIsMoving(false);
+        } else {
+          return;
+        }
+      }
+      e.preventDefault();
+      if (!combinedBounds) {
+        setIsLetterSelected(false);
+        return;
+      }
+      const margin = (24 / Math.max(1, rect.width)) * (PAD_SPAN / U);
+      const inside =
+        x >= combinedBounds.minX - margin &&
+        x <= combinedBounds.maxX + margin &&
+        y >= combinedBounds.minY - margin &&
+        y <= combinedBounds.maxY + margin;
+      if (!inside) {
+        setIsLetterSelected(false);
+        return;
+      }
+      setIsLetterSelected(true);
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        /* ignore unsupported capture */
+      }
+      setHover(null);
+      setSelectedPinId(null);
+      const baseStrokes = strokesRef.current;
+      const baseScanOutline = scanOutlineRef.current ? structuredClone(scanOutlineRef.current) : null;
+      moveDragRef.current = {
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        startClient: { x: e.clientX, y: e.clientY },
+        rect,
+        baseStrokes,
+        baseScanOutline,
+        moved: false,
+      };
+      liveStrokesRef.current = baseStrokes;
+      liveScanOutlineRef.current = baseScanOutline;
+      setLiveStrokes(baseStrokes);
+      setLiveScanOutline(baseScanOutline);
+      setIsMoving(true);
+      return;
+    }
     if (tool === "select") {
       // In Select mode, clicking near an endpoint/corner pin opens its popup; clicking empty pad closes it.
       const hitTol = Math.max(0.03, (28 / Math.max(1, rect.width)) * (PAD_SPAN / U));
@@ -1019,6 +1145,25 @@ export function DrawPad({
   };
 
   const move = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = moveDragRef.current;
+    if (drag) {
+      if (drag.pointerId !== e.pointerId) return;
+      e.preventDefault();
+      const dx = drag.rect.width ? (e.clientX - drag.startClient.x) / (drag.rect.width * (U / PAD_SPAN)) : 0;
+      const dy = drag.rect.height ? (e.clientY - drag.startClient.y) / (drag.rect.height * (U / PAD_SPAN)) : 0;
+      if (Math.hypot(dx, dy) > 0.002) drag.moved = true;
+      const { strokes: nextStrokes, scanOutline: nextScanOutline } = translateUnifiedGeometry(
+        drag.baseStrokes,
+        drag.baseScanOutline,
+        dx,
+        dy,
+      );
+      liveStrokesRef.current = nextStrokes;
+      liveScanOutlineRef.current = nextScanOutline;
+      setLiveStrokes(nextStrokes);
+      setLiveScanOutline(nextScanOutline);
+      return;
+    }
     const a = active.current;
     if (!a) {
       // Hover ring only while not drawing, so React never re-renders mid-stroke.
@@ -1155,6 +1300,33 @@ export function DrawPad({
   };
 
   const finish = (e: React.PointerEvent<HTMLCanvasElement>, cancelled: boolean) => {
+    const drag = moveDragRef.current;
+    if (drag) {
+      if (drag.pointerId !== e.pointerId) return;
+      const committedStrokes = liveStrokesRef.current ?? drag.baseStrokes;
+      const committedScanOutline = liveScanOutlineRef.current;
+      moveDragRef.current = null;
+      liveStrokesRef.current = null;
+      liveScanOutlineRef.current = undefined;
+      setLiveStrokes(null);
+      setLiveScanOutline(undefined);
+      setIsMoving(false);
+      try {
+        e.currentTarget.releasePointerCapture?.(e.pointerId);
+      } catch {
+        /* already released */
+      }
+      if (!cancelled && drag.moved) {
+        if (onReplaceGeometryRef.current) {
+          onReplaceGeometryRef.current(committedStrokes, committedScanOutline);
+        } else if (onReplaceStrokesRef.current) {
+          onReplaceStrokesRef.current(committedStrokes);
+        }
+      } else {
+        redraw();
+      }
+      return;
+    }
     const a = active.current;
     if (!a || a.id !== e.pointerId) return;
     clearHoldTimer(a);
@@ -1270,8 +1442,6 @@ export function DrawPad({
   const pinTerminal = selectedPin?.terminalStyle;
   const pinCorner = selectedPin?.cornerStyle;
 
-  const onReplaceStrokesRef = useRef(onReplaceStrokes);
-  onReplaceStrokesRef.current = onReplaceStrokes;
   const onCornerStyleChangeRef = useRef(onCornerStyleChange);
   onCornerStyleChangeRef.current = onCornerStyleChange;
   const onInspectorRef = useRef(onNodeInspectorChange);
@@ -1348,16 +1518,26 @@ export function DrawPad({
           )}
         </svg>
         {underlay && <img src={underlay} alt="" className="pointer-events-none absolute inset-0 size-full opacity-35 mix-blend-multiply" />}
-        {scanOutline && (
+        {displayedScanOutline && (
           <svg viewBox={`${PAD_X0} ${PAD_Y0} ${PAD_SPAN} ${PAD_SPAN}`} className="pointer-events-none absolute inset-0 size-full" aria-hidden>
-            <path data-testid="scan-ink" d={toSvgD(scanOutline, ([x, y]) => [x, TILE_ASCENDER - y], 1)} className="fill-foreground stroke-none" fillRule="nonzero" />
+            <path data-testid="scan-ink" d={toSvgD(displayedScanOutline, ([x, y]) => [x, TILE_ASCENDER - y], 1)} className="fill-foreground stroke-none" fillRule="nonzero" />
           </svg>
         )}
         <canvas
           ref={canvasRef}
           className={cn(
             "absolute inset-0 size-full touch-none overscroll-none select-none [-webkit-touch-callout:none] [-webkit-user-select:none]",
-            tool === "eraser" ? "cursor-cell" : tool === "select" ? "cursor-default" : "cursor-crosshair",
+            tool === "eraser"
+              ? "cursor-cell"
+              : tool === "select"
+                ? "cursor-default"
+                : tool === "move"
+                  ? isMoving
+                    ? "cursor-grabbing"
+                    : isLetterSelected
+                      ? "cursor-grab"
+                      : "cursor-default"
+                  : "cursor-crosshair",
           )}
           onPointerDown={down}
           onPointerMove={move}
@@ -1368,8 +1548,8 @@ export function DrawPad({
           role="img"
         />
         <svg viewBox={`${PAD_X0} ${PAD_Y0} ${PAD_SPAN} ${PAD_SPAN}`} className="pointer-events-none absolute inset-0 size-full" aria-hidden>
-          {!scanOutline && outline && outline.length > 0 && (
-            <path d={toSvgD(outline, ([x, y]) => [x, TILE_ASCENDER - y], 1)} className={strokes.length ? "fill-proof/10 stroke-proof" : "fill-foreground stroke-none"} strokeWidth={2.5} fillRule="nonzero" />
+          {!isMoving && !displayedScanOutline && outline && outline.length > 0 && (
+            <path d={toSvgD(outline, ([x, y]) => [x, TILE_ASCENDER - y], 1)} className={displayedStrokes.length ? "fill-proof/10 stroke-proof" : "fill-foreground stroke-none"} strokeWidth={2.5} fillRule="nonzero" />
           )}
           {bearings && (
             <g className="stroke-proof" strokeWidth={2} strokeDasharray="4 8">
@@ -1377,7 +1557,40 @@ export function DrawPad({
               <line x1={bearings.right} x2={bearings.right} y1={yMinPad + m} y2={yMaxPad - m} />
             </g>
           )}
-          {hover && !active.current && tool !== "select" && (
+          {tool === "move" && isLetterSelected && combinedBounds && (
+            <g data-testid="move-bounds" className="pointer-events-none" aria-hidden>
+              <rect
+                x={combinedBounds.minX * U}
+                y={combinedBounds.minY * U}
+                width={Math.max(1, (combinedBounds.maxX - combinedBounds.minX) * U)}
+                height={Math.max(1, (combinedBounds.maxY - combinedBounds.minY) * U)}
+                className="fill-proof/5 stroke-proof"
+                strokeWidth={1.5}
+                strokeDasharray="4 4"
+                rx={3}
+              />
+              {/* Corner handle dots */}
+              {(
+                [
+                  [combinedBounds.minX, combinedBounds.minY],
+                  [combinedBounds.maxX, combinedBounds.minY],
+                  [combinedBounds.minX, combinedBounds.maxY],
+                  [combinedBounds.maxX, combinedBounds.maxY],
+                ] as const
+              ).map(([hx, hy], idx) => (
+                <rect
+                  key={idx}
+                  x={hx * U - 4}
+                  y={hy * U - 4}
+                  width={8}
+                  height={8}
+                  className="fill-sheet stroke-proof"
+                  strokeWidth={1.5}
+                />
+              ))}
+            </g>
+          )}
+          {hover && !active.current && tool !== "select" && tool !== "move" && (
             tool === "pen" && penStyle === "flat" ? (
               <line
                 x1={hover.x * U - Math.cos((nibAngle * Math.PI) / 180) * Math.max(8, (nib / 100) * U * 0.65)}

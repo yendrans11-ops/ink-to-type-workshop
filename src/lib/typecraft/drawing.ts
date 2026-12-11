@@ -2,7 +2,7 @@
 // descender at the bottom), exactly like a template box, so a drawn glyph rasterises into the same tile the
 // scanner produces and goes through the same Potrace tracing.
 import { getStroke } from "perfect-freehand";
-import { cubicAt } from "./contours";
+import { bboxOf, cubicAt, mapContours, type Contour } from "./contours";
 import { DEFAULT_LASSO_THRESHOLD, resolveLasso, type CloseMode, type Point } from "./lasso";
 import { TILE, TILE_ASCENDER, UNITS_PER_EM } from "./trace";
 
@@ -931,6 +931,124 @@ export function compactStroke(s: Stroke): Stroke {
 export function paintStrokes(ctx: CanvasRenderingContext2D, strokes: Stroke[], px: number, ink: string) {
   for (const st of strokes) paintStroke(ctx, st, px, ink);
 }
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
+/** Translates all stroke points and any attached QuickShape geometry by `(dx, dy)`. */
+export function translateStrokes(strokes: Stroke[], dx: number, dy: number, clamp = true): Stroke[] {
+  if (dx === 0 && dy === 0) return strokes;
+  const bound = (v: number) => (clamp ? clamp01(v) : v);
+  return strokes.map((s) => {
+    const pts = [...s.pts];
+    for (let i = 0; i + 1 < pts.length; i += 3) {
+      pts[i] = bound(pts[i]! + dx);
+      pts[i + 1] = bound(pts[i + 1]! + dy);
+    }
+    let qs = s.quickShape;
+    if (qs) {
+      if (qs.type === "line") {
+        qs = {
+          ...qs,
+          x1: bound(qs.x1 + dx),
+          y1: bound(qs.y1 + dy),
+          x2: bound(qs.x2 + dx),
+          y2: bound(qs.y2 + dy),
+        };
+      } else if (qs.type === "polyline") {
+        qs = {
+          ...qs,
+          points: qs.points.map((pt) => ({ x: bound(pt.x + dx), y: bound(pt.y + dy) })),
+        };
+      } else if (qs.type === "ellipse") {
+        qs = {
+          ...qs,
+          cx: bound(qs.cx + dx),
+          cy: bound(qs.cy + dy),
+        };
+      } else if (qs.type === "bezierPath") {
+        qs = {
+          ...qs,
+          nodes: qs.nodes.map((n) => ({
+            ...n,
+            x: bound(n.x + dx),
+            y: bound(n.y + dy),
+            ...(n.inX !== undefined ? { inX: bound(n.inX + dx) } : null),
+            ...(n.inY !== undefined ? { inY: bound(n.inY + dy) } : null),
+            ...(n.outX !== undefined ? { outX: bound(n.outX + dx) } : null),
+            ...(n.outY !== undefined ? { outY: bound(n.outY + dy) } : null),
+          })),
+        };
+      }
+    }
+    return qs ? { ...s, pts, quickShape: qs } : { ...s, pts };
+  });
+}
+
+/** Translates both drawn strokes and scanned base contours together in lockstep. */
+export function translateUnifiedGeometry(
+  strokes: Stroke[],
+  scanOutline: Contour[] | null | undefined,
+  dx: number,
+  dy: number,
+): { strokes: Stroke[]; scanOutline: Contour[] | null } {
+  if (dx === 0 && dy === 0) {
+    return { strokes, scanOutline: scanOutline ?? null };
+  }
+  const nextStrokes = translateStrokes(strokes, dx, dy, false);
+  const nextScanOutline = scanOutline
+    ? mapContours(scanOutline, ([x, y]) => [x + dx * UNITS_PER_EM, y - dy * UNITS_PER_EM])
+    : null;
+  return { strokes: nextStrokes, scanOutline: nextScanOutline };
+}
+
+/** Computes unified normalized `[0, 1]` bounding box enclosing both drawn strokes and scanned contours. */
+export function computeCombinedBounds(
+  strokes: Stroke[],
+  scanOutline?: Contour[] | null,
+): { minX: number; minY: number; maxX: number; maxY: number } | null {
+  const source = strokes.some((s) => !s.erase) ? strokes.filter((s) => !s.erase) : strokes;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const include = (x: number, y: number) => {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  };
+  for (const s of source) {
+    for (let i = 0; i + 1 < s.pts.length; i += 3) {
+      include(s.pts[i]!, s.pts[i + 1]!);
+    }
+    const qs = s.quickShape;
+    if (qs) {
+      if (qs.type === "line") {
+        include(qs.x1, qs.y1);
+        include(qs.x2, qs.y2);
+      } else if (qs.type === "polyline") {
+        for (const pt of qs.points) include(pt.x, pt.y);
+      } else if (qs.type === "ellipse") {
+        const r = Math.max(qs.rx, qs.ry);
+        include(qs.cx - r, qs.cy - r);
+        include(qs.cx + r, qs.cy + r);
+      } else if (qs.type === "bezierPath") {
+        for (const n of qs.nodes) include(n.x, n.y);
+      }
+    }
+  }
+  if (scanOutline && scanOutline.length > 0) {
+    const bb = bboxOf(scanOutline);
+    if (bb) {
+      include(bb.xMin / UNITS_PER_EM, (TILE_ASCENDER - bb.yMax) / UNITS_PER_EM);
+      include(bb.xMax / UNITS_PER_EM, (TILE_ASCENDER - bb.yMin) / UNITS_PER_EM);
+    }
+  }
+  return Number.isFinite(minX) && minX <= maxX && minY <= maxY ? { minX, minY, maxX, maxY } : null;
+}
+
+/** Alias retained for stroke-only bounds callers. */
+export const strokesBounds = (strokes: Stroke[]) => computeCombinedBounds(strokes);
 
 export function paintStroke(ctx: CanvasRenderingContext2D, st: Stroke, px: number, ink: string, from = 0, last = true) {
   const p = st.pts;

@@ -1111,6 +1111,11 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
       ? selectedBBox(toEditorVectorPaths(penState.paths, penState.selectedNodeIds))
       : null;
 
+  const closedPaths = useMemo(
+    () => penState.paths.filter((p) => p.closed && p.nodes.length >= 3),
+    [penState.paths],
+  );
+
   // Rubber-band curve from last settled node to hovering pointer
   const rubberBandD = useMemo(() => {
     if (!lastActiveNode || !penState.hoverPos || size.w === 0) return "";
@@ -1177,19 +1182,20 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
             </text>
           )}
 
-          {/* Closed shapes filled lightly + open & closed vector paths stroked crisply */}
+          {/* 1. Solid filled letter body with proper counter cutouts */}
+          {closedPaths.length > 0 && (
+            <path
+              d={penPathsToSvgD(closedPaths, (pt) => [fx(pt.x), fy(pt.y)])}
+              className="fill-foreground/90 transition-colors"
+              fillRule="evenodd"
+            />
+          )}
+
+          {/* 2. Vector outline strokes for all closed and open paths */}
           {penState.paths.map((p) => {
             if (p.nodes.length < 2) return null;
             const d = penPathsToSvgD([p], (pt) => [fx(pt.x), fy(pt.y)]);
-            return (
-              <path
-                key={p.id}
-                d={d}
-                className={p.closed ? "fill-ink/15 stroke-proof" : "fill-none stroke-proof"}
-                strokeWidth={2}
-                fillRule="nonzero"
-              />
-            );
+            return <path key={p.id} d={d} className="fill-none stroke-proof" strokeWidth={2} />;
           })}
 
           {/* Live dashed rubber-band preview from last node to pointer */}
