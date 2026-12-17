@@ -49,7 +49,6 @@ import { layoutGlyph } from "@/lib/typecraft/layout";
 import { flushProjectWrite, useProject, type GlyphRecord } from "@/lib/typecraft/store";
 import { charText, isTamilCp } from "@/lib/typecraft/tamil";
 import { buildTemplateLayout, type Slot } from "@/lib/typecraft/template";
-import { tileToDataUrl } from "@/lib/typecraft/imageio";
 import { retraceGlyph } from "@/lib/typecraft/tracer";
 import { useCompiledFont } from "@/lib/typecraft/useCompiledFont";
 import { useInstantFont } from "@/lib/typecraft/useInstantFont";
@@ -625,10 +624,6 @@ function CharacterWorkspace({
   useEffect(() => {
     setNodeInspector(null);
   }, [slot.id]);
-  const underlay = useMemo(
-    () => (scanned && !glyph?.scanOutline && glyph?.source && !strokes.length ? tileToDataUrl(glyph.source) : null),
-    [scanned, glyph?.scanOutline, glyph?.source, strokes.length],
-  );
 
   const commitNow = useCallback(
     (list: Stroke[]) => {
@@ -1221,7 +1216,6 @@ function CharacterWorkspace({
                   ghost={ghost ? charText(slot.cp) : null}
                   ghostTamil={tamil}
                   ghostOpacity={guideOpacity}
-                  underlay={underlay}
                   scanOutline={activeScanOutline}
                   outline={outline ? laid : null}
                   bearings={outline && bb && !slot.isMark && glyph ? { left: bb.xMin - glyph.params.lsb, right: bb.xMax + glyph.params.rsb } : null}

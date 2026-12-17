@@ -475,4 +475,93 @@ describe("Production Vector Pen Engine (vectorPenEngine & VectorPenPad)", () => 
     expect(st.paths[0]!.nodes).toHaveLength(2);
     expect(st.paths[1]!.nodes).toHaveLength(2);
   });
+
+  it("applies Pathfinder Add (unite) to two overlapping stroked paths", () => {
+    const restore = mockCanvasEnv();
+    try {
+      const stem: VectorPath = {
+        id: "vp-stem",
+        closed: false,
+        nodes: [
+          { id: "s0", point: { x: 300, y: 100 }, type: "corner" },
+          { id: "s1", point: { x: 300, y: 700 }, type: "corner" },
+        ],
+        style: { ...DEFAULT_VECTOR_STYLE, fill: true, stroke: true, strokeWidth: 48, cap: "sans" },
+      };
+      const crossbar: VectorPath = {
+        id: "vp-bar",
+        closed: false,
+        nodes: [
+          { id: "b0", point: { x: 180, y: 400 }, type: "corner" },
+          { id: "b1", point: { x: 420, y: 400 }, type: "corner" },
+        ],
+        style: { ...DEFAULT_VECTOR_STYLE, fill: true, stroke: true, strokeWidth: 48, cap: "sans" },
+      };
+
+      const summaries: Array<{ hasMultipleClosedPaths: boolean }> = [];
+      render(
+        createElement(VectorPenPad, {
+          metrics: { ascender: 800, capHeight: 700, xHeight: 500, descender: -200 },
+          initialVectorPaths: [stem, crossbar],
+          onContoursChange: () => {},
+          onStateSummary: (s) => summaries.push(s),
+        }),
+      );
+      expect(summaries.at(-1)?.hasMultipleClosedPaths).toBe(true);
+
+      const state = createInitialPenState([stem, crossbar]);
+      const united = penApplyPathfinder(state, "unite");
+      expect(united.paths).toHaveLength(1);
+      expect(united.paths[0]!.closed).toBe(true);
+
+      const xs = united.paths[0]!.nodes.map((n) => n.point.x);
+      const ys = united.paths[0]!.nodes.map((n) => n.point.y);
+      expect(Math.min(...xs)).toBeLessThanOrEqual(181);
+      expect(Math.max(...xs)).toBeGreaterThanOrEqual(419);
+      expect(Math.min(...ys)).toBeLessThanOrEqual(101);
+      expect(Math.max(...ys)).toBeGreaterThanOrEqual(699);
+    } finally {
+      restore();
+    }
+  });
+
+  it("applies Pathfinder Subtract (minus front) to cut a hole in a base shape", () => {
+    const baseRect: VectorPath = {
+      id: "base-rect",
+      closed: true,
+      nodes: [
+        { id: "r0", point: { x: 100, y: 100 }, type: "corner" },
+        { id: "r1", point: { x: 500, y: 100 }, type: "corner" },
+        { id: "r2", point: { x: 500, y: 500 }, type: "corner" },
+        { id: "r3", point: { x: 100, y: 500 }, type: "corner" },
+      ],
+      style: { ...DEFAULT_VECTOR_STYLE, fill: true, stroke: false },
+    };
+    const topCircle: VectorPath = {
+      id: "top-circle",
+      closed: true,
+      nodes: Array.from({ length: 12 }, (_, i) => {
+        const a = (i / 12) * Math.PI * 2;
+        return {
+          id: `c-${i}`,
+          point: { x: 300 + Math.cos(a) * 80, y: 300 + Math.sin(a) * 80 },
+          type: "corner" as const,
+        };
+      }),
+      style: { ...DEFAULT_VECTOR_STYLE, fill: true, stroke: false },
+    };
+
+    const state = createInitialPenState([baseRect, topCircle]);
+    const sub = penApplyPathfinder(state, "subtract");
+    expect(sub.paths).toHaveLength(2);
+    expect(sub.paths[0]!.closed).toBe(true);
+    expect(sub.paths[1]!.closed).toBe(true);
+    expect(sub.paths[1]!.isCounterHole).toBe(true);
+
+    const contours = vectorPathsToContours(sub.paths, { includeOpen: false });
+    expect(contours).toHaveLength(2);
+    // Outer contour (CCW, positive area) + inner hole (CW, negative area)
+    expect(contours[0]!.segs.length).toBeGreaterThanOrEqual(4);
+    expect(contours[1]!.segs.length).toBeGreaterThanOrEqual(8);
+  });
 });

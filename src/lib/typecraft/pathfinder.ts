@@ -5,6 +5,7 @@ import {
   contoursToVectorPaths,
   nextVectorId,
   pointInPolygon,
+  simplifyPoints,
   type VectorNode,
   type VectorPath,
 } from "./vectorEditor";
@@ -193,32 +194,103 @@ function stitchSegmentsToPolys(segments: Seg2[]): Poly[] {
 }
 
 function polyToVectorPath(poly: Poly): VectorPath {
-  const cornerCos = Math.cos((135 * Math.PI) / 180);
   const n = poly.length;
-  const rawNodes: VectorNode[] = poly.map((pt, i) => {
+  if (n < 3) {
+    return {
+      id: nextVectorId("path"),
+      closed: true,
+      nodes: [],
+    };
+  }
+
+  // Step 1: Detect sharp corners (> 42° change in direction)
+  const cornerThresholdCos = Math.cos((42 * Math.PI) / 180);
+  const isCorner = new Array<boolean>(n).fill(false);
+  const cornerIndices: number[] = [];
+
+  for (let i = 0; i < n; i++) {
     const prev = poly[(i - 1 + n) % n]!;
+    const cur = poly[i]!;
     const next = poly[(i + 1) % n]!;
-    const v1x = pt[0] - prev[0];
-    const v1y = pt[1] - prev[1];
-    const v2x = next[0] - pt[0];
-    const v2y = next[1] - pt[1];
+    const v1x = cur[0] - prev[0];
+    const v1y = cur[1] - prev[1];
+    const v2x = next[0] - cur[0];
+    const v2y = next[1] - cur[1];
     const l1 = Math.hypot(v1x, v1y);
     const l2 = Math.hypot(v2x, v2y);
-    // Preserve sharp intersections & vertices as corner nodes; gentle curves become smooth
-    const dot = l1 > EPS && l2 > EPS ? (v1x * v2x + v1y * v2y) / (l1 * l2) : -1;
-    const isCorner = dot < cornerCos || (l1 > 35 && l2 > 35 && dot < Math.cos((15 * Math.PI) / 180));
-    return {
-      id: nextVectorId("pf"),
-      x: pt[0],
-      y: pt[1],
-      type: isCorner ? ("corner" as const) : ("smooth" as const),
-      isSelected: true,
-    };
-  });
+    if (l1 > EPS && l2 > EPS) {
+      const dot = (v1x * v2x + v1y * v2y) / (l1 * l2);
+      if (dot < cornerThresholdCos) {
+        isCorner[i] = true;
+        cornerIndices.push(i);
+      }
+    }
+  }
+
+  if (cornerIndices.length === 0) cornerIndices.push(0);
+
+  // Step 2: Run Ramer-Douglas-Peucker between consecutive corner points (tolerance = 2.5 font units)
+  const simplifiedPts: { pt: P; corner: boolean }[] = [];
+  for (let ci = 0; ci < cornerIndices.length; ci++) {
+    const start = cornerIndices[ci]!;
+    const end = cornerIndices[(ci + 1) % cornerIndices.length]!;
+    const slice: P[] = [];
+    let cur = start;
+    let guard = 0;
+    while (guard <= n) {
+      slice.push(poly[cur]!);
+      if (guard > 0 && cur === end) break;
+      guard++;
+      cur = (cur + 1) % n;
+    }
+
+    // Simplify smooth curve sections; straight cuts collapse to start & end points
+    const simplifiedSlice = slice.length > 2 ? simplifyPoints(slice, 2.5) : slice;
+    const keepCount = Math.max(1, simplifiedSlice.length - 1);
+    for (let s = 0; s < keepCount; s++) {
+      simplifiedPts.push({
+        pt: simplifiedSlice[s]!,
+        corner: s === 0 && Boolean(isCorner[start]),
+      });
+    }
+  }
+
+  // Remove any remaining ultra-close duplicate nodes (< 1.2 font units)
+  const cleanPts: { pt: P; corner: boolean }[] = [];
+  for (const sp of simplifiedPts) {
+    const prev = cleanPts[cleanPts.length - 1];
+    if (!prev || Math.hypot(prev.pt[0] - sp.pt[0], prev.pt[1] - sp.pt[1]) >= 1.2) {
+      cleanPts.push(sp);
+    }
+  }
+  if (
+    cleanPts.length > 3 &&
+    Math.hypot(
+      cleanPts[0]!.pt[0] - cleanPts[cleanPts.length - 1]!.pt[0],
+      cleanPts[0]!.pt[1] - cleanPts[cleanPts.length - 1]!.pt[1],
+    ) < 1.2
+  ) {
+    cleanPts.pop();
+  }
+
+  if (cleanPts.length < 3) {
+    cleanPts.length = 0;
+    for (const idx of cornerIndices) cleanPts.push({ pt: poly[idx]!, corner: true });
+  }
+
+  // Step 3: Convert to clean VectorNodes and refit smooth Bézier handles
+  const rawNodes: VectorNode[] = cleanPts.map((p) => ({
+    id: nextVectorId("pf"),
+    x: p.pt[0],
+    y: p.pt[1],
+    type: p.corner ? ("corner" as const) : ("smooth" as const),
+    isSelected: true,
+  }));
+
   return {
     id: nextVectorId("path"),
     closed: true,
-    nodes: computeCurvatureHandles(rawNodes, true, 0.24),
+    nodes: computeCurvatureHandles(rawNodes, true, 0.28),
   };
 }
 

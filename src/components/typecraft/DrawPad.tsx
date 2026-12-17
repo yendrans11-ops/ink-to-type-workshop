@@ -77,7 +77,6 @@ type Props = {
   ghost: string | null;
   ghostTamil?: boolean;
   ghostOpacity?: number | undefined;
-  underlay?: string | null;
   outline?: Contour[] | null;
   scanOutline?: Contour[] | null;
   bearings?: { left: number; right: number } | null;
@@ -201,7 +200,6 @@ export function DrawPad({
   ghost,
   ghostTamil,
   ghostOpacity = 0.2,
-  underlay,
   outline,
   scanOutline,
   bearings,
@@ -1517,7 +1515,6 @@ export function DrawPad({
             />
           )}
         </svg>
-        {underlay && <img src={underlay} alt="" className="pointer-events-none absolute inset-0 size-full opacity-35 mix-blend-multiply" />}
         {displayedScanOutline && (
           <svg viewBox={`${PAD_X0} ${PAD_Y0} ${PAD_SPAN} ${PAD_SPAN}`} className="pointer-events-none absolute inset-0 size-full" aria-hidden>
             <path data-testid="scan-ink" d={toSvgD(displayedScanOutline, ([x, y]) => [x, TILE_ASCENDER - y], 1)} className="fill-foreground stroke-none" fillRule="nonzero" />

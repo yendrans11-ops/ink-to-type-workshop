@@ -699,10 +699,10 @@ function PenWorkspace({
             className="h-8 justify-start gap-1.5 px-2 text-xs touch-manipulation"
             disabled={!summary.hasMultipleClosedPaths}
             onClick={() => handlePathfinder("unite")}
-            title="Unite / Union closed contours"
+            title="Pathfinder: Add / Unite strokes & shapes"
           >
             <Combine className="size-3.5 shrink-0" />
-            <span>Unite</span>
+            <span>Add</span>
           </Button>
           <Button
             type="button"
@@ -711,10 +711,10 @@ function PenWorkspace({
             className="h-8 justify-start gap-1.5 px-2 text-xs touch-manipulation"
             disabled={!summary.hasMultipleClosedPaths}
             onClick={() => handlePathfinder("subtract")}
-            title="Minus Front / Subtract top closed path (counter holes)"
+            title="Pathfinder: Subtract / Minus Front top shape from base"
           >
             <Scissors className="size-3.5 shrink-0" />
-            <span>Minus Front</span>
+            <span>Subtract</span>
           </Button>
           <Button
             type="button"
@@ -926,8 +926,8 @@ function PenWorkspace({
                 className="size-9 touch-manipulation"
                 disabled={!summary.hasMultipleClosedPaths}
                 onClick={() => handlePathfinder("unite")}
-                aria-label="Unite"
-                title="Pathfinder: Unite"
+                aria-label="Add"
+                title="Pathfinder: Add / Unite strokes & shapes"
               >
                 <Combine className="size-3.5" />
               </Button>
@@ -938,8 +938,8 @@ function PenWorkspace({
                 className="size-9 touch-manipulation"
                 disabled={!summary.hasMultipleClosedPaths}
                 onClick={() => handlePathfinder("subtract")}
-                aria-label="Minus Front"
-                title="Pathfinder: Minus Front"
+                aria-label="Subtract"
+                title="Pathfinder: Subtract / Minus Front top shape from base"
               >
                 <Scissors className="size-3.5" />
               </Button>

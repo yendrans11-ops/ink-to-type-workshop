@@ -7,6 +7,7 @@ import { simplifyVectorPaths } from "../simplify";
 import { DEFAULT_PARAMS, layoutGlyph } from "../layout";
 import { DEFAULT_METRICS, type GlyphRecord } from "../store";
 import {
+  computeCurvatureHandles,
   hitTestNodeOrHandle,
   selectedBBox,
   smoothVectorPathsAlongBrush,
@@ -283,6 +284,24 @@ describe("Studio Vector Suite", () => {
     const excluded = applyPathfinder([a, b], "exclude");
     const exArea = vectorPathsToContours(excluded).reduce((acc, c) => acc + Math.abs(signedArea(c)), 0);
     expect(Math.round(exArea)).toBe(160000); // 240000 - 80000
+  });
+
+  it("subtracting a rectangle from a curved glyph does not explode node count", () => {
+    // 16-node curved circle with smooth cubic Bézier handles (which previously expanded 16x per curve in flattening)
+    const rawCircle = circlePath("curved-base", 350, 350, 200, 16);
+    const curved = { ...rawCircle, nodes: computeCurvatureHandles(rawCircle.nodes, true, 0.28) };
+    const cutter = rectPath("cut-rect", 350, 250, 620, 450);
+
+    const subtracted = applyPathfinder([curved, cutter], "subtract");
+    expect(subtracted).toHaveLength(1);
+    const res = subtracted[0]!;
+    expect(res.closed).toBe(true);
+    expect(res.nodes.length).toBeLessThan(25);
+    expect(res.nodes.length).toBeGreaterThanOrEqual(6);
+
+    // Straight cut edges along X=350 (Y=250..450) should be sharp corners without dense intermediate sample nodes
+    const cutCornerCount = res.nodes.filter((n) => Math.abs(n.x - 350) < 3 && n.type === "corner").length;
+    expect(cutCornerCount).toBe(2);
   });
 
   it("Simplify preserves horizontal/vertical curve extrema while reducing node count", () => {

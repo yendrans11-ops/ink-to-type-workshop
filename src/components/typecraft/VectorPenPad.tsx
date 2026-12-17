@@ -267,7 +267,7 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
       ? penState.paths.find((p) => p.id === penState.activePathId && !p.closed)
       : null;
     const activeNodeCount = activePath?.nodes.length ?? 0;
-    const closedCount = penState.paths.filter((p) => p.closed && p.nodes.length >= 3).length;
+    const validPathCount = penState.paths.filter((p) => p.nodes.length >= 2).length;
     const targetIds = getTargetPathIds(penState);
     const firstTarget = targetIds.length > 0 ? penState.paths.find((p) => p.id === targetIds[0]) : null;
     onStateSummary({
@@ -275,8 +275,8 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
       activePathId: penState.activePathId,
       activeNodeCount,
       selectedCount: penState.selectedNodeIds.length,
-      hasClosedPaths: closedCount > 0,
-      hasMultipleClosedPaths: closedCount >= 2,
+      hasClosedPaths: penState.paths.some((p) => p.closed || p.nodes.length >= 2),
+      hasMultipleClosedPaths: validPathCount >= 2,
       canUndo: activeNodeCount > 0 || penState.undoStack.length > 0,
       canRedo: Boolean(penState.activeNodeRedo?.nodes.length) || penState.redoStack.length > 0,
       pathCount: penState.paths.length,
@@ -1283,7 +1283,7 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
                     data-testid={isClosedFill ? "pen-filled-path" : "pen-expanded-strokes"}
                     d={fillD}
                     fillRule="nonzero"
-                    className="fill-foreground transition-colors"
+                    className={p.isCounterHole ? "fill-sheet transition-colors" : "fill-foreground transition-colors"}
                     opacity={1}
                   />
                 )}

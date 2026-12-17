@@ -58,6 +58,7 @@ export interface VectorPath {
   id: string;
   nodes: VectorNode[];
   closed: boolean;
+  isCounterHole?: boolean;
   style?: VectorPathStyle;
 }
 
@@ -119,6 +120,7 @@ export function clonePaths(paths: VectorPath[]): VectorPath[] {
   return paths.map((p) => ({
     id: p.id,
     closed: p.closed,
+    ...(p.isCounterHole ? { isCounterHole: true } : {}),
     ...(p.style ? { style: normalizeVectorStyle(p.style) } : {}),
     nodes: p.nodes.map((n) => ({
       id: n.id,
@@ -1326,14 +1328,59 @@ export function fromEditorVectorPaths(paths: EditorVectorPath[], prevPaths?: rea
 /** Applies a Pathfinder Boolean operation (`unite`, `subtract`, `intersect`, `exclude`) inside `/pen` with undo history. */
 export function penApplyPathfinder(state: PenToolState, op: PathfinderOp): PenToolState {
   const base = state.activePathId ? penFinishOpenPath(state) : state;
-  const editorPaths = toEditorVectorPaths(base.paths, base.selectedNodeIds);
+  const selSet = new Set(base.selectedNodeIds);
+
+  // Auto-expand open stroked paths (and hollow closed strokes) into closed filled polygons before boolean ops
+  const preppedPaths: VectorPath[] = [];
+  const expandedSelIds: string[] = [];
+
+  for (const p of base.paths) {
+    if (p.nodes.length < 2) continue;
+    const st = normalizeVectorStyle(p.style ?? base.activeStyle);
+    const wasSelected = p.nodes.some((n) => selSet.has(n.id));
+
+    if (p.closed && p.nodes.length >= 3 && st.fill) {
+      preppedPaths.push(p);
+      if (wasSelected) expandedSelIds.push(...p.nodes.map((n) => n.id));
+    } else {
+      const expanded = expandStrokedPathToContour({
+        ...p,
+        style: { ...st, stroke: true },
+      });
+      const converted = contoursToVectorPenPaths(expanded).map((cp, idx) => ({
+        ...cp,
+        id: idx === 0 ? p.id : `${p.id}-exp-${idx}`,
+        closed: true,
+        style: normalizeVectorStyle({ ...st, fill: true, stroke: false }),
+      }));
+      for (const cp of converted) {
+        preppedPaths.push(cp);
+        if (wasSelected) expandedSelIds.push(...cp.nodes.map((n) => n.id));
+      }
+    }
+  }
+
+  const editorPaths = toEditorVectorPaths(preppedPaths, expandedSelIds);
   const nextEditor = applyPathfinder(editorPaths, op);
   if (nextEditor === editorPaths) return base;
-  const firstStyle = base.paths.find((p) => p.closed)?.style ?? base.activeStyle;
-  const nextPaths = fromEditorVectorPaths(nextEditor, base.paths).map((p) => ({
-    ...p,
-    style: normalizeVectorStyle(p.style ?? firstStyle),
-  }));
+
+  const preppedById = new Map(preppedPaths.map((p) => [p.id, p]));
+  const firstStyle =
+    preppedPaths.find((p) => p.closed)?.style ?? base.paths.find((p) => p.closed)?.style ?? base.activeStyle;
+  const nextPaths = fromEditorVectorPaths(nextEditor, preppedPaths).map((p) => {
+    const existingPrepped = preppedById.get(p.id);
+    const contour = vectorPathsToContours([p], { includeOpen: false })[0];
+    const isHole = existingPrepped
+      ? Boolean(existingPrepped.isCounterHole)
+      : contour
+        ? signedArea(contour) < 0
+        : false;
+    return {
+      ...p,
+      ...(isHole ? { isCounterHole: true } : {}),
+      style: normalizeVectorStyle({ ...(p.style ?? firstStyle), fill: true, stroke: false }),
+    };
+  });
   return pushUndoSnapshot(
     {
       ...base,
