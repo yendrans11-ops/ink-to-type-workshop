@@ -3,12 +3,11 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRe
 import { Check, Maximize2, Move, ZoomIn, ZoomOut } from "lucide-react";
 import { TransformBox, hitTestTransformBox, transformCursorForHit } from "@/components/typecraft/TransformBox";
 import { Button } from "@/components/ui/button";
-import { type BBox, type Contour, type P } from "@/lib/typecraft/contours";
+import { toSvgD, type BBox, type Contour, type P } from "@/lib/typecraft/contours";
 import { type Metrics } from "@/lib/typecraft/font";
 import { type PathfinderOp } from "@/lib/typecraft/pathfinder";
 import { type SimplifyResult } from "@/lib/typecraft/simplify";
 import {
-  pointInPolygon,
   selectedBBox,
   selectNodesInBox,
   smoothVectorPathsAlongBrush,
@@ -20,8 +19,12 @@ import {
   distPt,
   executeRedo,
   executeUndo,
+  expandStrokedPathToContour,
   fromEditorVectorPaths,
+  getTargetPathIds,
   hitTestPenPaths,
+  hitTestPenSelection,
+  normalizeVectorStyle,
   penApplyPathfinder,
   penApplySimplify,
   penDragMove,
@@ -30,17 +33,24 @@ import {
   penPathsToSvgD,
   penPointerDown,
   penPointerUp,
+  penResetDefaultStyle,
+  penSetStyle,
+  penSwapFillStroke,
   toEditorVectorPaths,
-  vectorPathsToContours,
+  vectorPenPathsToContours,
   type PenActiveTool,
   type PenToolState,
   type VectorPath,
+  type VectorPathStyle,
   type VectorPoint,
 } from "@/lib/typecraft/vectorPenEngine";
 import { cn } from "@/lib/utils";
 
 export interface VectorPenPadHandle {
   setTool: (tool: PenActiveTool) => void;
+  updateStyle: (patch: Partial<VectorPathStyle>) => void;
+  swapFillStroke: () => void;
+  resetDefaultStyle: () => void;
   applyPathfinder: (op: PathfinderOp) => void;
   applySimplify: (tolerance: number) => SimplifyResult;
   undo: () => void;
@@ -59,6 +69,8 @@ export interface VectorPenStateSummary {
   canUndo: boolean;
   canRedo: boolean;
   pathCount: number;
+  activeStyle: VectorPathStyle;
+  selectedStyle: VectorPathStyle | null;
   isAltHeld: boolean;
   isShiftHeld: boolean;
   isCmdHeld: boolean;
@@ -68,12 +80,14 @@ export interface VectorPenStateSummary {
 type Props = {
   className?: string;
   initialContours?: Contour[] | null;
+  initialVectorPaths?: VectorPath[] | null | undefined;
   metrics: Metrics;
   ghost?: string | null;
   ghostTamil?: boolean;
   ghostOpacity?: number;
   touchDrawFallback?: boolean;
   onContoursChange: (contours: Contour[]) => void;
+  onVectorPathsChange?: ((paths: VectorPath[], contours: Contour[]) => void) | undefined;
   onStateSummary?: (summary: VectorPenStateSummary) => void;
 };
 
@@ -92,12 +106,14 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
   {
     className,
     initialContours = null,
+    initialVectorPaths = null,
     metrics,
     ghost = null,
     ghostTamil = false,
     ghostOpacity = 0.2,
     touchDrawFallback = false,
     onContoursChange,
+    onVectorPathsChange,
     onStateSummary,
   },
   ref,
@@ -108,9 +124,12 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
   const view = useRef({ cx: 350, cy: VIEW_MID, zoom: 1 });
   const [viewTick, setViewTick] = useState(0);
 
-  const [penState, setPenState] = useState<PenToolState>(() =>
-    createInitialPenState(initialContours?.length ? contoursToVectorPenPaths(initialContours) : []),
-  );
+  const [penState, setPenState] = useState<PenToolState>(() => {
+    if (initialVectorPaths && initialVectorPaths.length > 0) {
+      return createInitialPenState(initialVectorPaths, initialVectorPaths[0]?.style);
+    }
+    return createInitialPenState(initialContours?.length ? contoursToVectorPenPaths(initialContours) : []);
+  });
   const stateRef = useRef<PenToolState>(penState);
   stateRef.current = penState;
 
@@ -189,9 +208,11 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
 
   const emitContours = useCallback(
     (paths: VectorPath[]) => {
-      onContoursChange(vectorPathsToContours(paths, { includeOpen: true }));
+      const contours = vectorPenPathsToContours(paths);
+      onContoursChange(contours);
+      onVectorPathsChange?.(paths, contours);
     },
-    [onContoursChange],
+    [onContoursChange, onVectorPathsChange],
   );
 
   useEffect(() => {
@@ -247,6 +268,8 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
       : null;
     const activeNodeCount = activePath?.nodes.length ?? 0;
     const closedCount = penState.paths.filter((p) => p.closed && p.nodes.length >= 3).length;
+    const targetIds = getTargetPathIds(penState);
+    const firstTarget = targetIds.length > 0 ? penState.paths.find((p) => p.id === targetIds[0]) : null;
     onStateSummary({
       tool: penState.tool,
       activePathId: penState.activePathId,
@@ -257,6 +280,8 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
       canUndo: activeNodeCount > 0 || penState.undoStack.length > 0,
       canRedo: Boolean(penState.activeNodeRedo?.nodes.length) || penState.redoStack.length > 0,
       pathCount: penState.paths.length,
+      activeStyle: penState.activeStyle,
+      selectedStyle: firstTarget ? normalizeVectorStyle(firstTarget.style) : null,
       isAltHeld: penState.isAltHeld,
       isShiftHeld: penState.isShiftHeld,
       isCmdHeld: penState.isCmdHeld,
@@ -345,10 +370,28 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
     [],
   );
 
+  const handleUpdateStyle = useCallback(
+    (patch: Partial<VectorPathStyle>) => {
+      commitState((prev) => penSetStyle(prev, patch), true);
+    },
+    [commitState],
+  );
+
+  const handleSwapFillStroke = useCallback(() => {
+    commitState((prev) => penSwapFillStroke(prev), true);
+  }, [commitState]);
+
+  const handleResetDefaultStyle = useCallback(() => {
+    commitState((prev) => penResetDefaultStyle(prev), true);
+  }, [commitState]);
+
   useImperativeHandle(
     ref,
     () => ({
       setTool: handleSetTool,
+      updateStyle: handleUpdateStyle,
+      swapFillStroke: handleSwapFillStroke,
+      resetDefaultStyle: handleResetDefaultStyle,
       applyPathfinder: handleApplyPathfinder,
       applySimplify: handleApplySimplify,
       undo: handleUndo,
@@ -356,7 +399,18 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
       finishPath: handleFinishPath,
       clear: handleClear,
     }),
-    [handleSetTool, handleApplyPathfinder, handleApplySimplify, handleUndo, handleRedo, handleFinishPath, handleClear],
+    [
+      handleSetTool,
+      handleUpdateStyle,
+      handleSwapFillStroke,
+      handleResetDefaultStyle,
+      handleApplyPathfinder,
+      handleApplySimplify,
+      handleUndo,
+      handleRedo,
+      handleFinishPath,
+      handleClear,
+    ],
   );
 
   // Desktop Illustrator keyboard shortcuts & Apple Pencil double-tap WebKit event
@@ -376,7 +430,25 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
         e.preventDefault();
         handleRedo();
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (key === "p") {
+        if (e.shiftKey && key === "x") {
+          e.preventDefault();
+          handleSwapFillStroke();
+        } else if (!e.shiftKey && key === "d") {
+          e.preventDefault();
+          handleResetDefaultStyle();
+        } else if (!e.shiftKey && e.key === "[") {
+          e.preventDefault();
+          commitState(
+            (prev) => penSetStyle(prev, (cur) => ({ strokeWidth: Math.max(4, cur.strokeWidth - 4) })),
+            true,
+          );
+        } else if (!e.shiftKey && e.key === "]") {
+          e.preventDefault();
+          commitState(
+            (prev) => penSetStyle(prev, (cur) => ({ strokeWidth: Math.min(200, cur.strokeWidth + 4) })),
+            true,
+          );
+        } else if (key === "p") {
           handleSetTool("pen");
         } else if (key === "v") {
           handleSetTool("select");
@@ -451,7 +523,16 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("webkitpencilaction", onPencilAction as EventListener);
     };
-  }, [handleUndo, handleRedo, handleFinishPath, handleSetTool, syncEffectiveModifiers]);
+  }, [
+    commitState,
+    handleUndo,
+    handleRedo,
+    handleFinishPath,
+    handleSetTool,
+    handleSwapFillStroke,
+    handleResetDefaultStyle,
+    syncEffectiveModifiers,
+  ]);
 
   // Draw crisp background grid + metric guides
   useEffect(() => {
@@ -629,7 +710,7 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
       const nextEd = smoothVectorPathsAlongBrush(ed, [[fontPt.x, fontPt.y]], smoothRadius);
       const changed = nextEd !== ed;
       if (changed) {
-        const nextPaths = fromEditorVectorPaths(nextEd);
+        const nextPaths = fromEditorVectorPaths(nextEd, curState.paths);
         commitState((prev) => ({ ...prev, paths: nextPaths }), false);
       }
       smoothDrag.current = {
@@ -666,19 +747,10 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
           }
         }
       }
-      const nodeHit = hitTestPenPaths(curState.paths, fontPt, tol * 1.15, {
-        activePathId: curState.activePathId,
-        selectedNodeIds: curState.selectedNodeIds,
-        includeAllHandles: false,
-      });
-      const polyHit =
-        nodeHit?.pathId ??
-        curState.paths.find(
-          (cp) => cp.closed && cp.nodes.length >= 3 && pointInPolygon([fontPt.x, fontPt.y], cp.nodes.map((n) => [n.point.x, n.point.y])),
-        )?.id;
+      const selHit = hitTestPenSelection(curState.paths, fontPt, tol * 1.15);
 
-      if (polyHit) {
-        const pathObj = curState.paths.find((cp) => cp.id === polyHit)!;
+      if (selHit) {
+        const pathObj = curState.paths.find((cp) => cp.id === selHit.pathId)!;
         const pathIds = pathObj.nodes.map((n) => n.id);
         const already = pathObj.nodes.every((n) => curState.selectedNodeIds.includes(n.id));
         const nextSel = already && !curState.isShiftHeld
@@ -688,7 +760,7 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
             : pathIds;
         commitState((prev) => ({
           ...prev,
-          activeNodeId: pathIds[0] ?? null,
+          activeNodeId: selHit.nodeId ?? pathIds[0] ?? null,
           selectedNodeIds: nextSel,
           draggingHandle: null,
         }));
@@ -815,7 +887,7 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
             scaleY: sy,
             pivot: tf.pivot,
           });
-          commitState((prev) => ({ ...prev, paths: fromEditorVectorPaths(nextEd) }), false);
+          commitState((prev) => ({ ...prev, paths: fromEditorVectorPaths(nextEd, prev.paths) }), false);
         }
       } else {
         const curAngle = Math.atan2(fontPt.y - tf.pivot[1], fontPt.x - tf.pivot[0]);
@@ -827,7 +899,7 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
             rotateDeg: deg,
             pivot: tf.pivot,
           });
-          commitState((prev) => ({ ...prev, paths: fromEditorVectorPaths(nextEd) }), false);
+          commitState((prev) => ({ ...prev, paths: fromEditorVectorPaths(nextEd, prev.paths) }), false);
         }
       }
       return;
@@ -860,7 +932,7 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
       const nextEd = smoothVectorPathsAlongBrush(ed, samples, sm.radius);
       if (nextEd !== ed) {
         sm.moved = true;
-        const nextPaths = fromEditorVectorPaths(nextEd);
+        const nextPaths = fromEditorVectorPaths(nextEd, stateRef.current.paths);
         commitState((prev) => ({ ...prev, paths: nextPaths }), false);
       }
       sm.lastFont = fontPt;
@@ -1090,31 +1162,38 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
       penState.hoverPos &&
       distPt(penState.hoverPos, firstActiveNode.point) <= 18 / k(),
   );
-  let connectHover = false;
-  if (penState.tool === "pen" && penState.hoverPos && !closeHover) {
-    const tol = 18 / k();
-    for (const p of penState.paths) {
-      if (p.closed || p.nodes.length === 0) continue;
-      if (activePath && p.id === activePath.id) continue;
-      if (
-        distPt(penState.hoverPos, p.nodes[0]!.point) <= tol ||
-        distPt(penState.hoverPos, p.nodes[p.nodes.length - 1]!.point) <= tol
-      ) {
-        connectHover = true;
-        break;
-      }
-    }
-  }
+  // Auto-welding to other paths is disabled; only show close-loop cue on active Node 0.
 
   const transformBBox =
     penState.tool === "select" && penState.selectedNodeIds.length >= 2
       ? selectedBBox(toEditorVectorPaths(penState.paths, penState.selectedNodeIds))
       : null;
 
-  const closedPaths = useMemo(
-    () => penState.paths.filter((p) => p.closed && p.nodes.length >= 3),
-    [penState.paths],
-  );
+  const expandedContoursById = useMemo(() => {
+    const map = new Map<string, Contour[]>();
+    for (const p of penState.paths) {
+      if (p.nodes.length < 2) continue;
+      const st = normalizeVectorStyle(p.style);
+      if (p.closed && p.nodes.length >= 3) {
+        if (!st.fill && st.stroke) {
+          map.set(p.id, expandStrokedPathToContour({ ...p, style: st }));
+        }
+      } else if (!p.closed && st.stroke) {
+        map.set(p.id, expandStrokedPathToContour({ ...p, style: st }));
+      }
+    }
+    return map;
+  }, [penState.paths]);
+
+  const rubberBandPreviewContours = useMemo(() => {
+    if (!lastActiveNode || !penState.hoverPos || !penState.activeStyle.stroke) return [];
+    return expandStrokedPathToContour({
+      id: "__preview",
+      closed: false,
+      nodes: [lastActiveNode, { id: "__hover", point: penState.hoverPos, type: "corner" }],
+      style: penState.activeStyle,
+    });
+  }, [lastActiveNode, penState.hoverPos, penState.activeStyle]);
 
   // Rubber-band curve from last settled node to hovering pointer
   const rubberBandD = useMemo(() => {
@@ -1182,30 +1261,62 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
             </text>
           )}
 
-          {/* 1. Solid filled letter body with proper counter cutouts */}
-          {closedPaths.length > 0 && (
-            <path
-              d={penPathsToSvgD(closedPaths, (pt) => [fx(pt.x), fy(pt.y)])}
-              className="fill-foreground/90 transition-colors"
-              fillRule="evenodd"
-            />
-          )}
-
-          {/* 2. Vector outline strokes for all closed and open paths */}
+          {/* 1. Render each path independently in creation order (solid opaque fill, no evenodd cancellation) */}
           {penState.paths.map((p) => {
             if (p.nodes.length < 2) return null;
-            const d = penPathsToSvgD([p], (pt) => [fx(pt.x), fy(pt.y)]);
-            return <path key={p.id} d={d} className="fill-none stroke-proof" strokeWidth={2} />;
+            const st = normalizeVectorStyle(p.style);
+            const isClosedFill = p.closed && p.nodes.length >= 3 && st.fill;
+            const expanded = expandedContoursById.get(p.id);
+            const fillD = isClosedFill
+              ? penPathsToSvgD([p], (pt) => [fx(pt.x), fy(pt.y)])
+              : expanded?.length
+                ? toSvgD(expanded, ([x, y]) => [fx(x), fy(y)], 2)
+                : "";
+            const isSelectedOrActive =
+              p.id === penState.activePathId || p.nodes.some((n) => selectedSet.has(n.id));
+            const isGuideOnly = !st.fill && !st.stroke;
+
+            return (
+              <g key={p.id} data-testid={`pen-layer-${p.id}`}>
+                {fillD && (
+                  <path
+                    data-testid={isClosedFill ? "pen-filled-path" : "pen-expanded-strokes"}
+                    d={fillD}
+                    fillRule="nonzero"
+                    className="fill-foreground transition-colors"
+                    opacity={1}
+                  />
+                )}
+                {(isSelectedOrActive || isGuideOnly) && (
+                  <path
+                    d={penPathsToSvgD([p], (pt) => [fx(pt.x), fy(pt.y)])}
+                    className={isGuideOnly ? "fill-none stroke-proof/55" : "fill-none stroke-proof/80"}
+                    strokeWidth={1.5}
+                    strokeDasharray={isGuideOnly ? "4 3" : undefined}
+                  />
+                )}
+              </g>
+            );
           })}
 
-          {/* Live dashed rubber-band preview from last node to pointer */}
+          {/* Live dashed rubber-band & terminal preview from last node to pointer */}
+          {rubberBandPreviewContours.length > 0 && (
+            <path
+              d={toSvgD(rubberBandPreviewContours, ([x, y]) => [fx(x), fy(y)], 2)}
+              className="fill-proof/15 stroke-proof/55"
+              strokeWidth={1.25}
+              strokeDasharray="4 3"
+              fillRule="nonzero"
+            />
+          )}
           {rubberBandD && (
             <path
               d={rubberBandD}
               fill="none"
-              className="stroke-proof/75"
-              strokeWidth={1.6}
-              strokeDasharray="5 4"
+              className="stroke-proof/80"
+              strokeWidth={1.5}
+              strokeLinecap={penState.activeStyle.cap === "round" ? "round" : "butt"}
+              strokeDasharray="4 3"
             />
           )}
 
@@ -1220,14 +1331,10 @@ export const VectorPenPad = forwardRef<VectorPenPadHandle, Props>(function Vecto
               strokeWidth={2}
             />
           )}
-          {penState.hoverPos && (closeHover || connectHover) && (
+          {penState.hoverPos && closeHover && (
             <g transform={`translate(${fx(penState.hoverPos.x) + 13}, ${fy(penState.hoverPos.y) - 13})`}>
               <rect x={-7} y={-7} width={14} height={14} rx={3} className="fill-card/90 stroke-proof" strokeWidth={1.25} />
-              {closeHover ? (
-                <circle cx={0} cy={0} r={3.5} fill="none" className="stroke-proof" strokeWidth={1.6} />
-              ) : (
-                <line x1={-3.5} y1={3.5} x2={3.5} y2={-3.5} className="stroke-proof" strokeWidth={1.75} strokeLinecap="round" />
-              )}
+              <circle cx={0} cy={0} r={3.5} fill="none" className="stroke-proof" strokeWidth={1.6} />
             </g>
           )}
 

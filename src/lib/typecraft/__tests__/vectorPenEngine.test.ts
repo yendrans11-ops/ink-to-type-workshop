@@ -9,6 +9,7 @@ import { toCanvasGlyph } from "../useInstantFont";
 import {
   contoursToVectorPenPaths,
   createInitialPenState,
+  DEFAULT_VECTOR_STYLE,
   executeRedo,
   executeUndo,
   penApplyPathfinder,
@@ -19,7 +20,9 @@ import {
   penPointerDown,
   penPointerUp,
   vectorPathsToContours,
+  vectorPenPathsToContours,
   type PenToolState,
+  type VectorPath,
 } from "../vectorPenEngine";
 
 function mockCanvasEnv() {
@@ -335,5 +338,141 @@ describe("Production Vector Pen Engine (vectorPenEngine & VectorPenPad)", () => 
     } finally {
       restore();
     }
+  });
+
+  it("persists non-destructive open vectorPaths in store and restores handles/style on reopen without flattening", () => {
+    const restore = mockCanvasEnv();
+    try {
+      const slot = { id: "test-slot", cp: 73, name: "I", label: "I", setId: "upper", isMark: false, page: 0, cell: 0, x: 0, y: 0 };
+      const testPath: VectorPath = {
+        id: "vp-open-stem",
+        closed: false,
+        nodes: [
+          {
+            id: "n0",
+            point: { x: 350, y: 120 },
+            outHandle: { x: 365, y: 220 },
+            type: "corner",
+          },
+          {
+            id: "n1",
+            point: { x: 350, y: 620 },
+            inHandle: { x: 335, y: 520 },
+            type: "corner",
+          },
+        ],
+        style: {
+          ...DEFAULT_VECTOR_STYLE,
+          fill: false,
+          stroke: true,
+          strokeWidth: 48,
+          cap: "slab",
+        },
+      };
+
+      const traced = vectorPenPathsToContours([testPath]);
+      useProject.getState().setVectorContours(slot.id, traced, undefined, slot, [testPath]);
+
+      const stored = useProject.getState().glyphs[slot.id]!;
+      expect(stored.vectorPaths).toEqual([testPath]);
+      expect(stored.vectorPaths?.[0]?.closed).toBe(false);
+      expect(stored.vectorPaths?.[0]?.nodes).toHaveLength(2);
+      expect(stored.vectorPaths?.[0]?.style?.strokeWidth).toBe(48);
+      expect(stored.vectorPaths?.[0]?.style?.cap).toBe("slab");
+
+      // Reopen / navigation simulation via createInitialPenState
+      const reopened = createInitialPenState(stored.vectorPaths, stored.vectorPaths?.[0]?.style);
+      expect(reopened.paths).toHaveLength(1);
+      expect(reopened.paths[0]!.closed).toBe(false);
+      expect(reopened.paths[0]!.nodes).toHaveLength(2);
+      expect(reopened.paths[0]!.nodes[0]!.outHandle).toEqual({ x: 365, y: 220 });
+      expect(reopened.paths[0]!.nodes[1]!.inHandle).toEqual({ x: 335, y: 520 });
+      expect(reopened.activeStyle.strokeWidth).toBe(48);
+      expect(reopened.activeStyle.cap).toBe("slab");
+
+      // Reopen in VectorPenPad component prioritizes initialVectorPaths over expanded initialContours
+      const summary = { current: { pathCount: 0, activeStyle: DEFAULT_VECTOR_STYLE } };
+      const { container } = render(
+        createElement(VectorPenPad, {
+          metrics: { ascender: 800, capHeight: 700, xHeight: 500, descender: -200 },
+          initialVectorPaths: stored.vectorPaths,
+          initialContours: stored.traced,
+          onContoursChange: () => {},
+          onStateSummary: (s) => {
+            summary.current = s;
+          },
+        }),
+      );
+      expect(summary.current.pathCount).toBe(1);
+      expect(summary.current.activeStyle.cap).toBe("slab");
+      expect(summary.current.activeStyle.strokeWidth).toBe(48);
+      // Should render the live expanded slab stroke instead of rehydrating flattened contour paths
+      expect(container.querySelector('svg path[data-testid="pen-expanded-strokes"]')).toBeTruthy();
+    } finally {
+      restore();
+    }
+  });
+
+  it("renders intersecting open strokes as independent opaque paths without evenodd holes", () => {
+    const restore = mockCanvasEnv();
+    try {
+      const stem: VectorPath = {
+        id: "vp-stem",
+        closed: false,
+        nodes: [
+          { id: "s0", point: { x: 300, y: 100 }, type: "corner" },
+          { id: "s1", point: { x: 300, y: 700 }, type: "corner" },
+        ],
+        style: { ...DEFAULT_VECTOR_STYLE, fill: true, stroke: true, strokeWidth: 48, cap: "sans" },
+      };
+      const crossbar: VectorPath = {
+        id: "vp-bar",
+        closed: false,
+        nodes: [
+          { id: "b0", point: { x: 180, y: 400 }, type: "corner" },
+          { id: "b1", point: { x: 420, y: 400 }, type: "corner" },
+        ],
+        style: { ...DEFAULT_VECTOR_STYLE, fill: true, stroke: true, strokeWidth: 48, cap: "sans" },
+      };
+
+      const { container } = render(
+        createElement(VectorPenPad, {
+          metrics: { ascender: 800, capHeight: 700, xHeight: 500, descender: -200 },
+          initialVectorPaths: [stem, crossbar],
+          onContoursChange: () => {},
+        }),
+      );
+
+      const strokePaths = container.querySelectorAll('svg path[data-testid="pen-expanded-strokes"]');
+      expect(strokePaths).toHaveLength(2);
+      expect(container.querySelectorAll('svg path[fill-rule="evenodd"]')).toHaveLength(0);
+      for (const el of strokePaths) {
+        expect(el.getAttribute("fill-rule")).toBe("nonzero");
+        expect(el.getAttribute("opacity")).toBe("1");
+        expect(el.getAttribute("class")).toContain("fill-foreground");
+        expect(el.getAttribute("class")).not.toContain("fill-foreground/");
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("preserves crossing strokes as separate paths without auto-unite", () => {
+    let st = createInitialPenState();
+    st = penPointerDown(st, { x: 300, y: 100 }, 15);
+    st = penPointerUp(st);
+    st = penPointerDown(st, { x: 300, y: 700 }, 15);
+    st = penPointerUp(st);
+    st = penFinishOpenPath(st);
+
+    st = penPointerDown(st, { x: 180, y: 400 }, 15);
+    st = penPointerUp(st);
+    st = penPointerDown(st, { x: 420, y: 400 }, 15);
+    st = penPointerUp(st);
+    st = penFinishOpenPath(st);
+
+    expect(st.paths).toHaveLength(2);
+    expect(st.paths[0]!.nodes).toHaveLength(2);
+    expect(st.paths[1]!.nodes).toHaveLength(2);
   });
 });

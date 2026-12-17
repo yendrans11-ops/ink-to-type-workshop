@@ -511,7 +511,7 @@ describe("Studio Vector Suite", () => {
     }
   });
 
-  it("compiles multiple closed paths with penPathsToSvgD and renders compound evenodd solid fill in VectorPenPad", () => {
+  it("compiles multiple closed paths with penPathsToSvgD and renders independent nonzero opaque paths in VectorPenPad", () => {
     const outer: PenVectorPath = {
       id: "outer",
       closed: true,
@@ -600,10 +600,15 @@ describe("Studio Vector Suite", () => {
         />,
       );
 
-      const compoundFill = container.querySelector('svg path[fill-rule="evenodd"]');
-      expect(compoundFill).toBeTruthy();
-      expect(compoundFill?.getAttribute("class")).toContain("fill-foreground/90");
-      expect(compoundFill?.getAttribute("d")?.match(/Z/g)).toHaveLength(2);
+      const filledPaths = container.querySelectorAll('svg path[data-testid="pen-filled-path"]');
+      expect(filledPaths).toHaveLength(2);
+      for (const pathEl of filledPaths) {
+        expect(pathEl.getAttribute("fill-rule")).toBe("nonzero");
+        expect(pathEl.getAttribute("opacity")).toBe("1");
+        expect(pathEl.getAttribute("class")).toContain("fill-foreground");
+        expect(pathEl.getAttribute("class")).not.toContain("fill-foreground/");
+        expect(pathEl.getAttribute("d")?.match(/Z/g)).toHaveLength(1);
+      }
     } finally {
       getCtxSpy.mockRestore();
       globalThis.ResizeObserver = origRO;

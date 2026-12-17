@@ -2,7 +2,9 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeftRight,
   ArrowRight,
+  Ban,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -11,13 +13,16 @@ import {
   Hand,
   Layers,
   Minimize2,
+  Minus,
   MousePointer2,
   Navigation,
   PanelRightClose,
   PanelRightOpen,
   PenTool,
+  Plus,
   Redo2,
   Scissors,
+  Settings2,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -35,6 +40,15 @@ import {
   type VectorPenPadHandle,
   type VectorPenStateSummary,
 } from "@/components/typecraft/VectorPenPad";
+import {
+  DEFAULT_SERIF_CONFIG,
+  DEFAULT_VECTOR_STYLE,
+  type SerifConfig,
+  type StrokeJoin,
+  type TypographicCap,
+  type VectorPath,
+  type VectorPathStyle,
+} from "@/lib/typecraft/vectorPenEngine";
 import { formatCodepoint } from "@/lib/typecraft/charsets";
 import type { Contour } from "@/lib/typecraft/contours";
 import { DEFAULT_PARAMS, layoutGlyph, unlayoutContours } from "@/lib/typecraft/layout";
@@ -185,6 +199,7 @@ function PenWorkspace({
   const penRef = useRef<VectorPenPadHandle>(null);
   const [simplifyTolerance, setSimplifyTolerance] = useState(6);
   const [simplifyBadge, setSimplifyBadge] = useState<string | null>(null);
+  const [activeSwatch, setActiveSwatch] = useState<"fill" | "stroke">("fill");
   const [summary, setSummary] = useState<VectorPenStateSummary>({
     tool: "pen",
     activePathId: null,
@@ -195,15 +210,39 @@ function PenWorkspace({
     canUndo: false,
     canRedo: false,
     pathCount: 0,
+    activeStyle: { ...DEFAULT_VECTOR_STYLE },
+    selectedStyle: null,
     isAltHeld: false,
     isShiftHeld: false,
     isCmdHeld: false,
     isSpaceHeld: false,
   });
 
+  const displayStyle: VectorPathStyle = summary.selectedStyle ?? summary.activeStyle;
+
   useEffect(() => {
     setSimplifyBadge(null);
   }, [slot.id]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as Partial<HTMLElement> | null;
+      if (typeof target?.closest === "function" && target.closest("input, textarea, select, [role=slider], [contenteditable]")) {
+        return;
+      }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (!e.shiftKey && e.key.toLowerCase() === "x") {
+          e.preventDefault();
+          setActiveSwatch((prev) => (prev === "fill" ? "stroke" : "fill"));
+        } else if (e.key === "/") {
+          e.preventDefault();
+          penRef.current?.updateStyle(activeSwatch === "fill" ? { fill: false } : { stroke: false });
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeSwatch]);
 
   // Compute initial laid-out contours ONLY when switching to a different character slot
   const initialContours = useMemo(() => {
@@ -213,19 +252,19 @@ function PenWorkspace({
   }, [slot.id]);
 
   const handleContoursChange = useCallback(
-    (contours: Contour[]) => {
+    (contours: Contour[], vectorPaths?: VectorPath[]) => {
       const st = useProject.getState();
       const existing = st.glyphs[slot.id];
-      if (!contours.length && !existing) return;
+      if (!contours.length && !existing && !vectorPaths?.length) return;
       if (existing) {
         const currentLaid = layoutGlyph(existing.traced ?? [], existing.params, existing.isMark);
         const { traced, paramsPatch } = unlayoutContours(contours, existing.params, existing.isMark, currentLaid);
-        st.setVectorContours(slot.id, traced, paramsPatch, slot);
+        st.setVectorContours(slot.id, traced, paramsPatch, slot, vectorPaths);
       } else {
         const baseParams = { ...DEFAULT_PARAMS, ...(slot.isMark ? { lsb: 0, rsb: 20 } : null) };
         const emptyLaid = layoutGlyph([], baseParams, slot.isMark);
         const { traced, paramsPatch } = unlayoutContours(contours, baseParams, slot.isMark, emptyLaid);
-        st.setVectorContours(slot.id, traced, paramsPatch, slot);
+        st.setVectorContours(slot.id, traced, paramsPatch, slot, vectorPaths);
       }
     },
     [slot],
@@ -263,6 +302,389 @@ function PenWorkspace({
       <rect x="6" y="6" width="8" height="8" rx="1" />
       <rect x="6" y="6" width="4" height="4" fill="currentColor" stroke="none" />
     </svg>
+  );
+
+  const WEIGHT_PRESETS: { value: number; label: string }[] = [
+    { value: 10, label: "10u" },
+    { value: 24, label: "24u" },
+    { value: 48, label: "48u" },
+    { value: 80, label: "80u" },
+    { value: 120, label: "120u" },
+  ];
+
+  const CAP_OPTIONS: { id: TypographicCap; label: string; title: string; icon: React.ReactNode }[] = [
+    {
+      id: "sans",
+      label: "Sans",
+      title: "Sans-Serif Cap: Clean flat perpendicular cut",
+      icon: (
+        <svg viewBox="0 0 18 14" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
+          <path d="M2 3h11v8H2z" className="fill-current/15" />
+          <line x1="13" y1="2.5" x2="13" y2="11.5" />
+        </svg>
+      ),
+    },
+    {
+      id: "slab",
+      label: "Slab",
+      title: "Slab Serif Cap: Rectangular block serif",
+      icon: (
+        <svg viewBox="0 0 18 14" className="size-4" fill="currentColor" stroke="currentColor" strokeWidth="1" aria-hidden>
+          <path d="M6 12V4.5H2.5V2h13v2.5H12V12z" />
+        </svg>
+      ),
+    },
+    {
+      id: "serif",
+      label: "Serif",
+      title: "Bracketed Serif Cap: Roman curved bracket serif",
+      icon: (
+        <svg viewBox="0 0 18 14" className="size-4" fill="currentColor" stroke="currentColor" strokeWidth="1" aria-hidden>
+          <path d="M6.5 12V6.5C6.5 4.7 5.1 3.8 2.5 3.6V2h13v1.6c-2.6.2-4 1.1-4 2.9V12z" />
+        </svg>
+      ),
+    },
+    {
+      id: "round",
+      label: "Round",
+      title: "Round Cap: Smooth semicircular cap",
+      icon: (
+        <svg viewBox="0 0 18 14" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
+          <path d="M2 3h9a4 4 0 0 1 0 8H2z" className="fill-current/15" />
+        </svg>
+      ),
+    },
+  ];
+
+  const serifCfg: SerifConfig = displayStyle.serifConfig ?? DEFAULT_SERIF_CONFIG;
+  const updateSerifCfg = (patch: Partial<SerifConfig>) =>
+    penRef.current?.updateStyle({
+      stroke: true,
+      serifConfig: { ...serifCfg, ...patch },
+    });
+
+  const JOIN_OPTIONS: { id: StrokeJoin; label: string; icon: React.ReactNode }[] = [
+    {
+      id: "miter",
+      label: "Miter",
+      icon: (
+        <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
+          <path d="M3 13V3h10" strokeLinejoin="miter" strokeWidth="4.5" className="opacity-25" />
+          <path d="M3 13V3h10" strokeLinejoin="miter" />
+        </svg>
+      ),
+    },
+    {
+      id: "round",
+      label: "Round",
+      icon: (
+        <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
+          <path d="M3 13V3h10" strokeLinejoin="round" strokeWidth="4.5" className="opacity-25" />
+          <path d="M3 13V5a2 2 0 0 1 2-2h8" />
+        </svg>
+      ),
+    },
+    {
+      id: "bevel",
+      label: "Bevel",
+      icon: (
+        <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
+          <path d="M3 13V3h10" strokeLinejoin="bevel" strokeWidth="4.5" className="opacity-25" />
+          <path d="M3 13V6l3-3h7" />
+        </svg>
+      ),
+    },
+  ];
+
+  const strokeAndFillControls = (
+    <div className="space-y-3" data-testid="pen-stroke-fill-panel">
+      <div className="flex items-center justify-between">
+        <p className="font-mono text-[0.65rem] uppercase tracking-wider text-muted-foreground">Fill &amp; Stroke</p>
+        <span className="font-mono text-[0.62rem] text-muted-foreground">
+          {summary.selectedCount > 0 ? "Selected" : "Active"}
+        </span>
+      </div>
+
+      {/* Illustrator Overlapping Dual Swatch Box + Swap / None / Default */}
+      <div className="flex items-center gap-2">
+        <div className="relative size-11 shrink-0" role="group" aria-label="Fill and Stroke swatches">
+          {/* Stroke Swatch (back / bottom-right hollow frame) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (activeSwatch === "stroke") {
+                penRef.current?.updateStyle({ stroke: !displayStyle.stroke });
+              } else {
+                setActiveSwatch("stroke");
+              }
+            }}
+            aria-label="Stroke swatch"
+            aria-pressed={displayStyle.stroke}
+            title={`Stroke (${displayStyle.stroke ? `${displayStyle.strokeWidth}u` : "None"}) · X to focus, click again to toggle`}
+            className={cn(
+              "absolute right-0 bottom-0 flex size-7 items-center justify-center rounded-sm border bg-sheet transition-all touch-manipulation",
+              activeSwatch === "stroke" ? "z-20 ring-2 ring-primary ring-offset-1" : "z-0 opacity-90",
+            )}
+          >
+            {displayStyle.stroke ? (
+              <span className="size-full rounded-[2px] border-[4px] border-foreground bg-sheet" />
+            ) : (
+              <svg viewBox="0 0 24 24" className="size-full" aria-hidden>
+                <line x1="3" y1="21" x2="21" y2="3" className="stroke-destructive" strokeWidth="2.5" />
+              </svg>
+            )}
+          </button>
+
+          {/* Fill Swatch (front / top-left solid square) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (activeSwatch === "fill") {
+                penRef.current?.updateStyle({ fill: !displayStyle.fill });
+              } else {
+                setActiveSwatch("fill");
+              }
+            }}
+            aria-label="Fill swatch"
+            aria-pressed={displayStyle.fill}
+            title={`Fill (${displayStyle.fill ? "Solid" : "None"}) · X to focus, click again to toggle`}
+            className={cn(
+              "absolute top-0 left-0 flex size-7 items-center justify-center rounded-sm border transition-all touch-manipulation",
+              displayStyle.fill ? "bg-foreground border-foreground" : "bg-sheet border-border",
+              activeSwatch === "fill" ? "z-20 ring-2 ring-primary ring-offset-1" : "z-10",
+            )}
+          >
+            {!displayStyle.fill && (
+              <svg viewBox="0 0 24 24" className="size-full" aria-hidden>
+                <line x1="3" y1="21" x2="21" y2="3" className="stroke-destructive" strokeWidth="2.5" />
+              </svg>
+            )}
+          </button>
+        </div>
+
+        <div className="flex flex-1 flex-wrap gap-1">
+          <Button
+            type="button"
+            size="icon"
+            variant="outline"
+            className="size-8 touch-manipulation"
+            onClick={() => penRef.current?.swapFillStroke()}
+            aria-label="Swap Fill and Stroke"
+            title="Swap Fill & Stroke (Shift+X)"
+          >
+            <ArrowLeftRight className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            size="icon"
+            variant="outline"
+            className="size-8 touch-manipulation"
+            onClick={() => penRef.current?.updateStyle(activeSwatch === "fill" ? { fill: false } : { stroke: false })}
+            aria-label={`Set ${activeSwatch} to None`}
+            title={`Set ${activeSwatch} to None (/)`}
+          >
+            <Ban className="size-3.5 text-destructive" />
+          </Button>
+          <Button
+            type="button"
+            size="icon"
+            variant="outline"
+            className="size-8 touch-manipulation"
+            onClick={() => penRef.current?.resetDefaultStyle()}
+            aria-label="Default Fill and Stroke"
+            title="Default Fill & Stroke (D): Solid Fill + 48u Sans"
+          >
+            <span className="relative size-4" aria-hidden>
+              <span className="absolute right-0 bottom-0 size-2.5 rounded-[1px] border-2 border-foreground bg-sheet" />
+              <span className="absolute top-0 left-0 size-2.5 rounded-[1px] bg-foreground" />
+            </span>
+          </Button>
+        </div>
+      </div>
+
+      {/* Stroke Weight Stepper, Slider (4u - 180u), and Presets */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-1 text-xs">
+          <span className="font-medium">Weight</span>
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              size="icon"
+              variant="outline"
+              className="size-6 touch-manipulation"
+              onClick={() =>
+                penRef.current?.updateStyle({ stroke: true, strokeWidth: Math.max(4, displayStyle.strokeWidth - 4) })
+              }
+              aria-label="Decrease stroke weight"
+              title="Decrease weight ([)"
+            >
+              <Minus className="size-3" />
+            </Button>
+            <span className="min-w-10 text-center font-mono tabular-nums text-muted-foreground" data-testid="stroke-weight-value">
+              {Math.round(displayStyle.strokeWidth)} u
+            </span>
+            <Button
+              type="button"
+              size="icon"
+              variant="outline"
+              className="size-6 touch-manipulation"
+              onClick={() =>
+                penRef.current?.updateStyle({ stroke: true, strokeWidth: Math.min(200, displayStyle.strokeWidth + 4) })
+              }
+              aria-label="Increase stroke weight"
+              title="Increase weight (])"
+            >
+              <Plus className="size-3" />
+            </Button>
+          </div>
+        </div>
+        <Slider
+          value={[Math.min(180, Math.max(4, displayStyle.strokeWidth))]}
+          min={4}
+          max={180}
+          step={1}
+          onValueChange={([v]) => v !== undefined && penRef.current?.updateStyle({ stroke: true, strokeWidth: v })}
+          aria-label="Stroke weight"
+        />
+        <div className="grid grid-cols-5 gap-1">
+          {WEIGHT_PRESETS.map((preset) => (
+            <button
+              key={preset.value}
+              type="button"
+              onClick={() => penRef.current?.updateStyle({ stroke: true, strokeWidth: preset.value })}
+              className={cn(
+                "rounded border py-0.5 font-mono text-[0.62rem] transition-colors touch-manipulation",
+                Math.round(displayStyle.strokeWidth) === preset.value && displayStyle.stroke
+                  ? "border-primary bg-primary/15 text-primary font-semibold"
+                  : "border-border bg-background/60 text-muted-foreground hover:bg-accent",
+              )}
+              title={`Set weight to ${preset.label}`}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Typographic Cap Segmented Control + Serif/Slab Tuning Popover */}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between">
+          <p className="font-mono text-[0.62rem] uppercase tracking-wider text-muted-foreground">Terminal Cap</p>
+          {(displayStyle.cap === "slab" || displayStyle.cap === "serif") && (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className="size-6 touch-manipulation"
+                  aria-label="Serif tuning settings"
+                  title="Tune serif overhang, thickness & bracket curve"
+                >
+                  <Settings2 className="size-3.5" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent side="right" align="center" className="w-60 space-y-3 p-3">
+                <div className="font-mono text-[0.65rem] font-semibold uppercase tracking-wider text-muted-foreground">
+                  {displayStyle.cap === "serif" ? "Bracketed Serif Tuning" : "Slab Serif Tuning"}
+                </div>
+                <div className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span>Overhang</span>
+                    <span className="font-mono tabular-nums text-muted-foreground">
+                      {Math.round(serifCfg.overhangRatio * 100)}%
+                    </span>
+                  </div>
+                  <Slider
+                    value={[Math.round(serifCfg.overhangRatio * 100)]}
+                    min={20}
+                    max={150}
+                    step={5}
+                    onValueChange={([v]) => v !== undefined && updateSerifCfg({ overhangRatio: v / 100 })}
+                    aria-label="Serif overhang"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span>Thickness / Depth</span>
+                    <span className="font-mono tabular-nums text-muted-foreground">
+                      {Math.round(serifCfg.depthRatio * 100)}%
+                    </span>
+                  </div>
+                  <Slider
+                    value={[Math.round(serifCfg.depthRatio * 100)]}
+                    min={20}
+                    max={100}
+                    step={5}
+                    onValueChange={([v]) => v !== undefined && updateSerifCfg({ depthRatio: v / 100 })}
+                    aria-label="Serif thickness"
+                  />
+                </div>
+                {displayStyle.cap === "serif" && (
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span>Bracket Curve</span>
+                      <span className="font-mono tabular-nums text-muted-foreground">
+                        {Math.round(serifCfg.bracketRatio * 100)}%
+                      </span>
+                    </div>
+                    <Slider
+                      value={[Math.round(serifCfg.bracketRatio * 100)]}
+                      min={30}
+                      max={200}
+                      step={5}
+                      onValueChange={([v]) => v !== undefined && updateSerifCfg({ bracketRatio: v / 100 })}
+                      aria-label="Bracket curve"
+                    />
+                  </div>
+                )}
+              </PopoverContent>
+            </Popover>
+          )}
+        </div>
+        <div className="grid grid-cols-2 gap-1" role="group" aria-label="Typographic terminal cap">
+          {CAP_OPTIONS.map((cap) => (
+            <Button
+              key={cap.id}
+              type="button"
+              size="sm"
+              variant={displayStyle.cap === cap.id ? "default" : "outline"}
+              className="h-8 justify-start gap-1.5 px-2 text-[0.7rem] touch-manipulation"
+              onClick={() => penRef.current?.updateStyle({ stroke: true, cap: cap.id })}
+              aria-pressed={displayStyle.cap === cap.id}
+              aria-label={`${cap.label} Cap`}
+              title={cap.title}
+            >
+              {cap.icon}
+              <span>{cap.label}</span>
+            </Button>
+          ))}
+        </div>
+      </div>
+
+      {/* Join Segmented Control */}
+      <div className="space-y-1">
+        <p className="font-mono text-[0.62rem] uppercase tracking-wider text-muted-foreground">Join</p>
+        <div className="grid grid-cols-3 gap-1" role="group" aria-label="Stroke join">
+          {JOIN_OPTIONS.map((join) => (
+            <Button
+              key={join.id}
+              type="button"
+              size="sm"
+              variant={displayStyle.strokeJoin === join.id ? "default" : "outline"}
+              className="h-8 gap-1 px-1.5 text-[0.7rem] touch-manipulation"
+              onClick={() => penRef.current?.updateStyle({ stroke: true, strokeJoin: join.id })}
+              aria-pressed={displayStyle.strokeJoin === join.id}
+              aria-label={`${join.label} Join`}
+              title={`${join.label} Join`}
+            >
+              {join.icon}
+              <span>{join.label}</span>
+            </Button>
+          ))}
+        </div>
+      </div>
+    </div>
   );
 
   const pathfinderAndSimplifyControls = (
@@ -492,8 +914,9 @@ function PenWorkspace({
                     <SlidersHorizontal className="size-4" />
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent side="right" align="start" className="w-60 p-3">
-                  {pathfinderAndSimplifyControls}
+                <PopoverContent side="right" align="start" className="w-64 space-y-4 p-3">
+                  {strokeAndFillControls}
+                  <div className="border-t pt-3">{pathfinderAndSimplifyControls}</div>
                 </PopoverContent>
               </Popover>
               <Button
@@ -558,7 +981,10 @@ function PenWorkspace({
               </Button>
             </div>
 
-            {/* Expanded Pathfinder & Simplify Panel on desktop/tablet (md+) */}
+            {/* Expanded Fill/Stroke + Pathfinder & Simplify Panels on desktop/tablet (md+) */}
+            <div className="hidden md:block border-t pt-2.5">
+              {strokeAndFillControls}
+            </div>
             <div className="hidden md:block border-t pt-2.5">
               {pathfinderAndSimplifyControls}
             </div>
@@ -623,12 +1049,15 @@ function PenWorkspace({
               key={slot.id}
               ref={penRef}
               className="h-full w-full"
+              initialVectorPaths={glyph?.vectorPaths ?? null}
               initialContours={initialContours}
               metrics={metrics}
               ghost={ghost ? charText(slot.cp) : null}
               ghostTamil={tamil}
+              ghostOpacity={0.2}
               touchDrawFallback={touchDrawFallback}
-              onContoursChange={handleContoursChange}
+              onContoursChange={() => {}}
+              onVectorPathsChange={(paths, contours) => handleContoursChange(contours, paths)}
               onStateSummary={setSummary}
             />
           </div>
@@ -658,6 +1087,7 @@ function PenWorkspace({
                 <p><strong>Hold 1 Finger</strong> (or <strong>Alt</strong>) breaks handle into sharp ⌥ Cusp.</p>
                 <p><strong>Pencil double-tap</strong> / <strong>2-finger tap</strong> / <strong>Cmd+Z</strong> pops last node.</p>
                 <p><strong>Shift</strong> snaps 45° · <strong>Cmd</strong> moves nodes · <strong>Space</strong> pans · <strong>Esc/Enter</strong> finishes.</p>
+                <p><strong>X</strong> focus Fill/Stroke · <strong>Shift+X</strong> swap · <strong>/</strong> None · <strong>D</strong> default · <strong>[ / ]</strong> weight.</p>
               </div>
               <section className="space-y-2 rounded-lg border bg-background/50 p-3">
                 <div className="flex items-center justify-between text-xs">

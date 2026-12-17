@@ -9,6 +9,7 @@ import { DEFAULT_PARAMS, type GlyphParams } from "./layout";
 import { strokesToTile, type Stroke } from "./drawing";
 import type { Slot, TemplateFormat } from "./template";
 import { retraceGlyph } from "./tracer";
+import type { VectorPath } from "./vectorPenEngine";
 import type { Preprocess } from "./trace";
 import type { GrayImage, Pt } from "./vision";
 
@@ -28,6 +29,8 @@ export type GlyphRecord = {
   scanOutline?: Contour[];
   /** True when contours were directly edited in the Vector Bézier Studio. */
   vectorEdited?: boolean;
+  /** Non-destructive vector paths for the Pen tool (/pen). */
+  vectorPaths?: VectorPath[];
 };
 
 export function newGlyphRecord(slot: Slot, source: Uint8Array): GlyphRecord {
@@ -92,7 +95,13 @@ type ProjectState = ProjectData & {
   replaceGlyphGeometry: (slotId: string, strokes: Stroke[], scanOutline?: Contour[] | null, slot?: Slot) => void;
   ingestTiles: (tiles: { slot: Slot; source: Uint8Array }[]) => void;
   setTraced: (id: string, traced: Contour[], empty: boolean) => void;
-  setVectorContours: (id: string, traced: Contour[], paramsPatch?: Partial<GlyphParams>, slot?: Slot) => void;
+  setVectorContours: (
+    id: string,
+    traced: Contour[],
+    paramsPatch?: Partial<GlyphParams>,
+    slot?: Slot,
+    vectorPaths?: VectorPath[],
+  ) => void;
   updateParams: (ids: string[], p: Partial<GlyphParams>) => void;
   resetParams: (ids: string[]) => void;
   setUnicode: (id: string, cp: number) => void;
@@ -238,7 +247,13 @@ export const useProject = create<ProjectState>()(
         set((s) => {
           const prev = s.glyphs[slot.id];
           const scanOutline = prev?.scanOutline ?? (!prev?.strokes && prev?.traced?.length && !prev.empty ? prev.traced : undefined);
-          const rec = prev ? { ...prev, source, strokes, vectorEdited: false, ...(scanOutline ? { scanOutline } : {}) } : { ...newGlyphRecord(slot, source), strokes };
+          let rec: GlyphRecord;
+          if (prev) {
+            const { vectorPaths: _vp, ...prevWithoutVector } = prev;
+            rec = { ...prevWithoutVector, source, strokes, vectorEdited: false, ...(scanOutline ? { scanOutline } : {}) };
+          } else {
+            rec = { ...newGlyphRecord(slot, source), strokes };
+          }
           return { glyphs: { ...s.glyphs, [slot.id]: rec }, order: prev ? s.order : [...s.order, slot.id] };
         }),
       replaceGlyphGeometry: (slotId, strokes, scanOutline, slot) => {
@@ -261,7 +276,7 @@ export const useProject = create<ProjectState>()(
               order: s.order.includes(slotId) ? s.order : [...s.order, slotId],
             };
           }
-          const { scanOutline: _prevScan, ...rest } = prev!;
+          const { scanOutline: _prevScan, vectorPaths: _vp, ...rest } = prev!;
           const nextGlyph: GlyphRecord = {
             ...rest,
             strokes,
@@ -284,7 +299,7 @@ export const useProject = create<ProjectState>()(
           for (const { slot, source } of tiles) {
             const prev = glyphs[slot.id];
             if (prev) {
-              const { strokes: _drawn, scanOutline: _base, ...rest } = prev; // a new scan replaces drawing and its old base
+              const { strokes: _drawn, scanOutline: _base, vectorPaths: _vp, ...rest } = prev; // a new scan replaces drawing and its old base
               glyphs[slot.id] = { ...rest, source, traced: null };
             } else glyphs[slot.id] = newGlyphRecord(slot, source);
           }
@@ -295,7 +310,7 @@ export const useProject = create<ProjectState>()(
         }),
       setTraced: (id, traced, empty) =>
         set((s) => (s.glyphs[id] ? { glyphs: { ...s.glyphs, [id]: { ...s.glyphs[id], traced, empty, vectorEdited: false } } } : s)),
-      setVectorContours: (id, traced, paramsPatch, slot) =>
+      setVectorContours: (id, traced, paramsPatch, slot, vectorPaths) =>
         set((s) => {
           const prev = s.glyphs[id];
           if (!prev && !slot) return s;
@@ -311,14 +326,17 @@ export const useProject = create<ProjectState>()(
               empty: true,
               params: { ...DEFAULT_PARAMS, ...(slot!.isMark ? { lsb: 0, rsb: 20 } : null) },
             };
+          const nextVectorPaths = vectorPaths !== undefined ? vectorPaths : base.vectorPaths;
+          const { vectorPaths: _prevVp, ...baseRest } = base;
           return {
             glyphs: {
               ...s.glyphs,
               [id]: {
-                ...base,
+                ...baseRest,
                 traced,
-                empty: traced.length === 0,
+                empty: traced.length === 0 && (!nextVectorPaths || nextVectorPaths.length === 0),
                 vectorEdited: true,
+                ...(nextVectorPaths !== undefined ? { vectorPaths: nextVectorPaths } : null),
                 params: paramsPatch ? { ...base.params, ...paramsPatch } : base.params,
               },
             },
