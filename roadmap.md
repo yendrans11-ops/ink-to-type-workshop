@@ -55,3 +55,5 @@
 ## Grid adjustments
 - [x] Add whole-letter Move & Transform in Grid, preserving editable originals
 - [x] Verify save/reopen, thumbnails and preview
+
+- [x] Separate Grid positioning from Studio spacing and verify centered tiles/save/reopen

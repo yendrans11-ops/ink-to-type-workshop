@@ -1,7 +1,7 @@
 // A grid tile: the character's SVG thumbnail, drawn straight from its pen strokes (so it updates the moment you save).
 import { memo, useMemo } from "react";
 import { Check, Lock } from "lucide-react";
-import { toSvgD } from "@/lib/typecraft/contours";
+import { bboxOf, parseSvgPath, toSvgD } from "@/lib/typecraft/contours";
 import { strokeOutline, unitsToPadY, CANVAS_HEADROOM, CANVAS_SIDE_PAD } from "@/lib/typecraft/drawing";
 import type { Metrics } from "@/lib/typecraft/font";
 import type { GlyphRecord } from "@/lib/typecraft/store";
@@ -11,24 +11,27 @@ import { cn } from "@/lib/utils";
 import { getTileReferenceFontSize } from "@/lib/typecraft/tamilScaling";
 import { Button } from "@/components/ui/button";
 import { FittedGlyphGuide } from "./FittedGlyphGuide";
-import { layoutGlyph } from "@/lib/typecraft/layout";
+import { layoutGridGlyph } from "@/lib/typecraft/layout";
 
 const U = UNITS_PER_EM;
 
 export function glyphThumbPath(g: GlyphRecord | undefined): string {
   if (!g) return "";
   if (g.traced?.length && !g.empty && (g.params.scale !== 1 || g.params.rotation !== 0 || g.params.offsetX !== 0 || g.params.offsetY !== 0)) {
-    return toSvgD(layoutGlyph(g.traced, g.params, g.isMark).contours, ([x, y]) => [x, TILE_ASCENDER - y], 0);
+    return toSvgD(layoutGridGlyph(g.traced, g.params, g.isMark).contours, ([x, y]) => [x, TILE_ASCENDER - y], 0);
   }
   const strokes = g.strokes ?? [];
   if (!g.scanOutline && strokes.length && !strokes.some((s) => s.erase)) {
-    return strokes
+    const d = strokes
       .map((s) => strokeOutline(s))
       .filter((poly) => poly.length > 2)
       .map((poly) => "M" + poly.map(([x, y]) => `${Math.round(x * U)} ${Math.round(y * U)}`).join("L") + "Z")
       .join("");
+    const contours = parseSvgPath(d);
+    const bb = bboxOf(contours);
+    return bb ? toSvgD(contours, ([x, y]) => [x + U / 2 + (g.params.gridOffsetX ?? 0) - (bb.xMin + bb.xMax) / 2, y], 0) : "";
   }
-  if (g.traced?.length && !g.empty) return toSvgD(g.traced, ([x, y]) => [x, TILE_ASCENDER - y], 0);
+  if (g.traced?.length && !g.empty) return toSvgD(layoutGridGlyph(g.traced, g.params, g.isMark).contours, ([x, y]) => [x, TILE_ASCENDER - y], 0);
   return "";
 }
 

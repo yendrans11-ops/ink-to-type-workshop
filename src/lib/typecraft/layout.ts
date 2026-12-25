@@ -5,6 +5,7 @@ export type GlyphParams = {
   scale: number; // uniform scale, pivot at the glyph's horizontal centre on the baseline
   rotation: number; // degrees, positive = clockwise
   offsetX: number; // shifts the outline inside its advance box (font units)
+  gridOffsetX?: number; // Grid-only horizontal placement; never changes font bearings
   offsetY: number; // vertical shift relative to the baseline (font units)
   lsb: number; // left side bearing (font units)
   rsb: number; // right side bearing (font units)
@@ -31,6 +32,19 @@ export type LaidOutGlyph = { contours: Contour[]; advance: number; bbox: BBox | 
 
 const IDENTITY: Affine = [1, 0, 0, 1, 0, 0];
 const apply = (m: Affine) => ([x, y]: P): P => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+
+/** Grid coordinates are independent of the font's advance box and side bearings. */
+export function layoutGridGlyph(traced: Contour[], p: GlyphParams, isMark: boolean, centerX = 500): LaidOutGlyph {
+  const laid = layoutGlyph(traced, p, isMark);
+  if (!laid.bbox) return laid;
+  const dx = centerX + (p.gridOffsetX ?? 0) - (laid.bbox.xMin + laid.bbox.xMax) / 2;
+  return {
+    ...laid,
+    contours: mapContours(laid.contours, ([x, y]): P => [x + dx, y]),
+    bbox: { ...laid.bbox, xMin: laid.bbox.xMin + dx, xMax: laid.bbox.xMax + dx },
+    matrix: [laid.matrix[0], laid.matrix[1], laid.matrix[2], laid.matrix[3], laid.matrix[4] + dx, laid.matrix[5]],
+  };
+}
 
 export function invertAffine(m: Affine): Affine {
   const [a, b, c, d, e, f] = m;

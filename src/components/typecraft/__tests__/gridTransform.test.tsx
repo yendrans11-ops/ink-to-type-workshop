@@ -5,10 +5,10 @@ import { GridGlyphTransform } from "../GridGlyphTransform";
 import { glyphThumbPath } from "../GlyphTile";
 import { DEFAULT_METRICS, newGlyphRecord, useProject, emptyProject } from "@/lib/typecraft/store";
 import { buildTemplateLayout } from "@/lib/typecraft/template";
-import { layoutGlyph } from "@/lib/typecraft/layout";
+import { layoutGridGlyph, layoutGlyph } from "@/lib/typecraft/layout";
 import { toCanvasGlyph } from "@/lib/typecraft/useInstantFont";
 import { layoutCanvasGlyph } from "@/lib/typecraft/fontCompiler";
-import type { Contour } from "@/lib/typecraft/contours";
+import { bboxOf, parseSvgPath, type Contour } from "@/lib/typecraft/contours";
 
 const slot = buildTemplateLayout(["latin-upper"], "").slots[0]!;
 const scan: Contour = { start: [100, 0], segs: [{ t: "L", p: [200, 700] }, { t: "L", p: [300, 0] }, { t: "L", p: [100, 0] }] };
@@ -52,10 +52,46 @@ describe("Grid whole-letter adjustments", () => {
     expect(ui.getByRole("button", { name: "Save adjustments" }).hasAttribute("disabled")).toBe(true);
     fireEvent.click(ui.getByRole("button", { name: "Redo transform" }));
     fireEvent.click(ui.getByRole("button", { name: "Save adjustments" }));
-    expect(save).toHaveBeenCalledWith({ ...glyph.params, offsetX: 10 });
+    expect(save).toHaveBeenCalledWith({ ...glyph.params, gridOffsetX: 10 });
     ui.unmount();
     const reopened = render(createElement(GridGlyphTransform, { ...props, glyph: { ...glyph, params: save.mock.calls[0]![0] } }));
     expect(reopened.getByText("10 u")).toBeTruthy();
+  });
+  it("keeps Studio bearings and preview/export unchanged when Grid moves horizontally", () => {
+    const original = { ...glyph, params: { ...glyph.params, lsb: 65, rsb: 90, offsetX: 12 } };
+    const edited = { ...original, params: { ...original.params, gridOffsetX: 140 } };
+    const before = layoutGlyph(original.traced, original.params, false);
+    const after = layoutGlyph(edited.traced, edited.params, false);
+    expect(after).toEqual(before);
+    expect(after.bbox!.xMin).toBe(77);
+    expect(after.advance - after.bbox!.xMax).toBe(78);
+    expect(toCanvasGlyph(edited)).toEqual(toCanvasGlyph(original));
+    expect(edited.params.lsb).toBe(65);
+    expect(edited.params.rsb).toBe(90);
+    const grid = layoutGridGlyph(edited.traced, edited.params, false);
+    expect((grid.bbox!.xMin + grid.bbox!.xMax) / 2).toBe(640);
+  });
+  it("centers scanned and drawn tiles while retaining their baseline height", () => {
+    const { scanOutline: _scan, ...drawn } = glyph;
+    for (const g of [glyph, { ...drawn, traced: null }]) {
+      const bb = bboxOf(parseSvgPath(glyphThumbPath(g)))!;
+      expect((bb.xMin + bb.xMax) / 2).toBe(500);
+    }
+    const laid = layoutGridGlyph(glyph.traced, glyph.params, false);
+    expect(laid.bbox!.yMin).toBe(0);
+    expect(laid.bbox!.yMax).toBe(700);
+  });
+  it("centers and resets without overwriting a pre-existing Studio shift or bearings", () => {
+    const original = { ...glyph, params: { ...glyph.params, offsetX: 33, lsb: 60, rsb: 70, gridOffsetX: 100 } };
+    const save = vi.fn();
+    const ui = render(createElement(GridGlyphTransform, { glyph: original, label: slot.label, metrics: DEFAULT_METRICS, onSave: save, onPrev: vi.fn(), onNext: vi.fn() }));
+    fireEvent.click(ui.getByRole("button", { name: "Center horizontally" }));
+    fireEvent.click(ui.getByRole("button", { name: "Save adjustments" }));
+    expect(save).toHaveBeenLastCalledWith({ ...original.params, gridOffsetX: 0 });
+    fireEvent.keyDown(ui.getByRole("img", { name: "Move and resize letter" }), { key: "ArrowRight" });
+    fireEvent.click(ui.getByRole("button", { name: "Reset transform" }));
+    fireEvent.click(ui.getByRole("button", { name: "Save adjustments" }));
+    expect(save).toHaveBeenLastCalledWith({ ...original.params, gridOffsetX: 0 });
   });
   it("resizes and rotates the whole letter using saved parameters, leaving its contours intact", () => {
     const save = vi.fn();

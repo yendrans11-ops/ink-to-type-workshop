@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, Move, Redo2, RotateCcw, Save, Undo2 } from "luci
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { toSvgD } from "@/lib/typecraft/contours";
-import { layoutGlyph, type GlyphParams } from "@/lib/typecraft/layout";
+import { layoutGridGlyph, type GlyphParams } from "@/lib/typecraft/layout";
 import type { GlyphRecord } from "@/lib/typecraft/store";
 import type { Metrics } from "@/lib/typecraft/font";
 
@@ -23,7 +23,7 @@ export function GridGlyphTransform({ glyph, label, metrics, onSave, onPrev, onNe
   const [future, setFuture] = useState<GlyphParams[]>([]);
   const [saved, setSaved] = useState(glyph.params);
   const drag = useRef<{ id: number; startX: number; startY: number; base: GlyphParams; resize: boolean; radius: number; cx: number; cy: number } | null>(null);
-  const laid = layoutGlyph(glyph.traced ?? [], params, glyph.isMark);
+  const laid = layoutGridGlyph(glyph.traced ?? [], params, glyph.isMark);
   const bb = laid.bbox;
   const dirty = JSON.stringify(params) !== JSON.stringify(saved);
   const commit = (next: GlyphParams) => {
@@ -63,7 +63,7 @@ export function GridGlyphTransform({ glyph, label, metrics, onSave, onPrev, onNe
           const step = e.shiftKey ? 10 : 2;
           const moves: Record<string, [number, number]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
           const delta = moves[e.key];
-          if (delta) { e.preventDefault(); commit({ ...params, offsetX: params.offsetX + delta[0], offsetY: params.offsetY + delta[1] }); }
+          if (delta) { e.preventDefault(); commit({ ...params, gridOffsetX: (params.gridOffsetX ?? 0) + delta[0], offsetY: params.offsetY + delta[1] }); }
         }}
         onPointerDown={(e) => {
           if (!bb || (e.pointerType === "mouse" && e.button !== 0) || (e.pointerType === "touch" && Math.max(e.width, e.height) > 40) || drag.current) return;
@@ -80,7 +80,7 @@ export function GridGlyphTransform({ glyph, label, metrics, onSave, onPrev, onNe
           const p = point(e);
           setParams(d.resize
             ? { ...d.base, scale: Math.max(0.1, Math.min(4, d.base.scale * Math.hypot(p.x - d.cx, p.y - d.cy) / d.radius)) }
-            : { ...d.base, offsetX: Math.round(d.base.offsetX + p.x - d.startX), offsetY: Math.round(d.base.offsetY - p.y + d.startY) });
+            : { ...d.base, gridOffsetX: Math.round((d.base.gridOffsetX ?? 0) + p.x - d.startX), offsetY: Math.round(d.base.offsetY - p.y + d.startY) });
         }}
         onPointerUp={(e) => {
           const d = drag.current;
@@ -103,11 +103,12 @@ export function GridGlyphTransform({ glyph, label, metrics, onSave, onPrev, onNe
         <div className="flex items-center justify-between gap-2"><Button variant="outline" size="icon" className="size-11" onClick={() => { if (dirty) save(); onPrev(); }} aria-label="Save and previous character"><ArrowLeft /></Button><span className="font-display text-3xl">{label}</span><Button variant="outline" size="icon" className="size-11" onClick={() => { if (dirty) save(); onNext(); }} aria-label="Save and next character"><ArrowRight /></Button></div>
         <p className="text-sm text-muted-foreground"><Move className="mr-1 inline size-4" />Drag the letter to move it. Drag a corner to resize. Original strokes stay editable.</p>
         {([
-          ["Size", "scale", 0.1, 4, 0.01], ["Horizontal position", "offsetX", -1000, 1000, 1], ["Vertical position", "offsetY", -1000, 1000, 1], ["Rotation", "rotation", -180, 180, 1],
-        ] as const).map(([label, key, min, max, step]) => <div key={key} className="space-y-2"><div className="flex justify-between text-sm"><span>{label}</span><span className="font-mono text-xs">{key === "scale" ? `${Math.round(params.scale * 100)}%` : `${params[key]}${key === "rotation" ? "°" : " u"}`}</span></div><Slider aria-label={label} min={min} max={max} step={step} value={[params[key]]} onValueChange={([v]) => { if (v !== undefined) commit({ ...params, [key]: v }); }} /></div>)}
-        <div className="flex gap-2"><Button variant="outline" className="h-11 flex-1" disabled={!past.length} onClick={undo} aria-label="Undo transform"><Undo2 /></Button><Button variant="outline" className="h-11 flex-1" disabled={!future.length} onClick={redo} aria-label="Redo transform"><Redo2 /></Button><Button variant="outline" className="h-11 flex-1" onClick={() => commit({ ...params, scale: 1, rotation: 0, offsetX: 0, offsetY: 0 })} aria-label="Reset transform"><RotateCcw /></Button></div>
+          ["Size", "scale", 0.1, 4, 0.01], ["Horizontal position", "gridOffsetX", -1000, 1000, 1], ["Vertical position", "offsetY", -1000, 1000, 1], ["Rotation", "rotation", -180, 180, 1],
+        ] as const).map(([label, key, min, max, step]) => <div key={key} className="space-y-2"><div className="flex justify-between text-sm"><span>{label}</span><span className="font-mono text-xs">{key === "scale" ? `${Math.round(params.scale * 100)}%` : `${params[key] ?? 0}${key === "rotation" ? "°" : " u"}`}</span></div><Slider aria-label={label} min={min} max={max} step={step} value={[params[key] ?? 0]} onValueChange={([v]) => { if (v !== undefined) commit({ ...params, [key]: v }); }} /></div>)}
+        <Button variant="outline" className="h-11" onClick={() => commit({ ...params, gridOffsetX: 0 })}>Center horizontally</Button>
+        <div className="flex gap-2"><Button variant="outline" className="h-11 flex-1" disabled={!past.length} onClick={undo} aria-label="Undo transform"><Undo2 /></Button><Button variant="outline" className="h-11 flex-1" disabled={!future.length} onClick={redo} aria-label="Redo transform"><Redo2 /></Button><Button variant="outline" className="h-11 flex-1" onClick={() => commit({ ...params, scale: 1, rotation: 0, gridOffsetX: 0, offsetY: 0 })} aria-label="Reset transform"><RotateCcw /></Button></div>
         <Button className="h-11" disabled={!dirty} onClick={save}><Save /> Save adjustments</Button>
-        <p className="text-xs text-muted-foreground">Save updates this character’s grid tile, preview and exported font.</p>
+        <p className="text-xs text-muted-foreground">Horizontal placement only affects Grid. Studio LSB and RSB stay unchanged. Size, rotation and height also update your font.</p>
       </div>
     </div>
   );
