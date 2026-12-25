@@ -51,3 +51,7 @@
 ## Uploaded glyph touch-ups
 - [x] Preserve base outlines with editable touch-up strokes across drawing, preview, save and export
 - [x] Verify preservation, undo and reopening
+
+## Grid adjustments
+- [x] Add whole-letter Move & Transform in Grid, preserving editable originals
+- [x] Verify save/reopen, thumbnails and preview

@@ -11,11 +11,15 @@ import { cn } from "@/lib/utils";
 import { getTileReferenceFontSize } from "@/lib/typecraft/tamilScaling";
 import { Button } from "@/components/ui/button";
 import { FittedGlyphGuide } from "./FittedGlyphGuide";
+import { layoutGlyph } from "@/lib/typecraft/layout";
 
 const U = UNITS_PER_EM;
 
 export function glyphThumbPath(g: GlyphRecord | undefined): string {
   if (!g) return "";
+  if (g.traced?.length && !g.empty && (g.params.scale !== 1 || g.params.rotation !== 0 || g.params.offsetX !== 0 || g.params.offsetY !== 0)) {
+    return toSvgD(layoutGlyph(g.traced, g.params, g.isMark).contours, ([x, y]) => [x, TILE_ASCENDER - y], 0);
+  }
   const strokes = g.strokes ?? [];
   if (!g.scanOutline && strokes.length && !strokes.some((s) => s.erase)) {
     return strokes

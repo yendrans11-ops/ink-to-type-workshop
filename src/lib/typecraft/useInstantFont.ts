@@ -6,6 +6,7 @@ import { CANVAS_EM, compileCanvasFont, fontToCanvas, loadCanvasFont, type Canvas
 import { latinLigatureById } from "./ligatures";
 import { useProject, type GlyphRecord } from "./store";
 import { ligatureById } from "./tamil";
+import { layoutGlyph } from "./layout";
 
 let instance = 0;
 
@@ -23,6 +24,11 @@ export function toCanvasGlyph(g: GlyphRecord): CanvasGlyph | null {
     name: latinLig ? latinLig.name : g.name,
     ...(latinLig ? { components: latinLig.seq } : null),
   };
+  if (g.traced?.length && (g.params.scale !== 1 || g.params.rotation !== 0 || g.params.offsetX !== 0 || g.params.offsetY !== 0)) {
+    const laid = layoutGlyph(g.traced, g.params, g.isMark);
+    // The canvas compiler normalizes xMin to lsb; carry the position shift in that bearing.
+    return { ...side, lsb: g.params.lsb + g.params.offsetX, rsb: g.params.rsb - g.params.offsetX, contours: mapContours(laid.contours, (p) => fontToCanvas(p)) };
+  }
   if (!g.scanOutline && !g.vectorEdited && g.strokes?.length && !g.strokes.some((s) => s.erase)) {
     return { ...side, polygons: g.strokes.map((s) => strokeOutline(s).map(([x, y]): P => [x * CANVAS_EM, y * CANVAS_EM])) };
   }

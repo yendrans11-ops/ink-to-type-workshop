@@ -1,12 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
-import { FolderOpen, Save } from "lucide-react";
+import { FolderOpen, Move, PenLine, Save } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CloudBar, useCloudSave } from "@/components/typecraft/CloudFonts";
 import { DownloadOtfButton } from "@/components/typecraft/DownloadOtfButton";
 import { GlyphDrawingCanvas } from "@/components/typecraft/GlyphDrawingCanvas";
+import { GridGlyphTransform } from "@/components/typecraft/GridGlyphTransform";
 import { GlyphTile, glyphThumbPath } from "@/components/typecraft/GlyphTile";
 import { MyFontsDialog } from "@/components/typecraft/MyFontsDialog";
 import { SaveFontDialog } from "@/components/typecraft/SaveFontDialog";
@@ -57,6 +58,7 @@ function GridPage() {
   const slots = useMemo(() => buildTemplateLayout([...GRID_SETS], "").slots, []);
   const [filter, setFilter] = useState<string>("all");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [editMode, setEditMode] = useState<"draw" | "transform">("draw");
   const [saveOpen, setSaveOpen] = useState(false);
   const [myFontsOpen, setMyFontsOpen] = useState(false);
   const [text, setText] = useState("Handwritten fonts, 0123 & more! தமிழ் கையெழுத்து");
@@ -139,7 +141,7 @@ function GridPage() {
           <div className="grid grid-cols-[repeat(auto-fill,minmax(5.5rem,1fr))] gap-2" role="list" aria-label="Characters">
             {shown.map((s) => (
               <div role="listitem" key={s.id} className="min-w-0">
-                <GlyphTile slot={s} glyph={glyphs[s.id]} metrics={metrics} locked={!full && !isFreeCp(s.cp)} onOpen={setOpenId} />
+                <GlyphTile slot={s} glyph={glyphs[s.id]} metrics={metrics} locked={!full && !isFreeCp(s.cp)} onOpen={(id) => { setEditMode(glyphs[id]?.traced?.length ? "transform" : "draw"); setOpenId(id); }} />
               </div>
             ))}
           </div>
@@ -148,9 +150,19 @@ function GridPage() {
 
       <Dialog open={!!slot} onOpenChange={(o) => !o && setOpenId(null)}>
         <DialogContent className={cn("max-h-[96dvh] w-[min(96vw,1100px)] max-w-none overflow-y-auto p-4 sm:p-5")}>
-          <DialogTitle className="sr-only">Draw {slot?.label}</DialogTitle>
-          <DialogDescription className="sr-only">Draw the character on the pad, then save it.</DialogDescription>
-          {slot && (
+          <DialogTitle>Edit {slot?.label}</DialogTitle>
+          <DialogDescription>Draw or adjust this letter without leaving Grid.</DialogDescription>
+          <div className="flex gap-2">
+            <Button variant={editMode === "draw" ? "default" : "outline"} className="h-11" onClick={() => setEditMode("draw")}><PenLine /> Draw</Button>
+            <Button variant={editMode === "transform" ? "default" : "outline"} className="h-11" disabled={!slot || !glyphs[slot.id]?.traced?.length} onClick={() => setEditMode("transform")}><Move /> Move & Transform</Button>
+          </div>
+          {slot && editMode === "transform" && glyphs[slot.id] && (
+            <GridGlyphTransform key={slot.id} glyph={glyphs[slot.id]!} label={slot.label} metrics={metrics}
+              onSave={(params) => { useProject.getState().updateParams([slot.id], params); cloud.schedule(); }}
+              onPrev={() => step(-1)} onNext={() => step(1)} />
+          )}
+          {slot && editMode === "transform" && !glyphs[slot.id]?.traced?.length && <p className="text-sm text-muted-foreground">Draw and save this character first, then adjust its size and position.</p>}
+          {slot && editMode === "draw" && (
             <GlyphDrawingCanvas
               key={slot.id}
               slot={slot}
