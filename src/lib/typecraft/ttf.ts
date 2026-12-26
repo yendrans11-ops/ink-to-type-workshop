@@ -63,7 +63,7 @@ function toTTContours(contours: Contour[]): TTPoint[][] {
 
 function encodeGlyph(contours: Contour[]) {
   const tt = toTTContours(contours);
-  if (!tt.length) return { bytes: new Uint8Array(0), points: 0, contours: 0 };
+  if (!tt.length) return { bytes: new Uint8Array(0), points: 0, contours: 0, xMin: 0, xMax: 0 };
   const all = tt.flat();
   const n = all.length;
   let xMin = Infinity, yMin = Infinity, xMax = -Infinity, yMax = -Infinity;
@@ -86,7 +86,7 @@ function encodeGlyph(contours: Contour[]) {
   for (const p of all) { dv.setInt16(o, p.x - px); px = p.x; o += 2; }
   let py = 0;
   for (const p of all) { dv.setInt16(o, p.y - py); py = p.y; o += 2; }
-  return { bytes: buf, points: n, contours: tt.length };
+  return { bytes: buf, points: n, contours: tt.length, xMin, xMax };
 }
 
 function checksum(b: Uint8Array): number {
@@ -124,6 +124,39 @@ export function otfToTtf(otf: ArrayBuffer, glyphOutlines: Contour[][]): ArrayBuf
   locaDv.setUint32(encoded.length * 4, off);
   tables.set("glyf", glyf);
   tables.set("loca", loca);
+
+  // Keep hmtx lsb synced to rounded glyf xMin and ensure non-combining glyphs keep positive RSB padding.
+  const hheaBytes = tables.get("hhea");
+  const hmtxBytes = tables.get("hmtx");
+  if (hheaBytes && hmtxBytes) {
+    const hhea = new Uint8Array(hheaBytes);
+    const hheaDv = new DataView(hhea.buffer);
+    const hmtx = new Uint8Array(hmtxBytes);
+    const hmtxDv = new DataView(hmtx.buffer);
+    const numHMetrics = Math.min(encoded.length, hheaDv.getUint16(34));
+    let maxAdv = 0;
+    let minLsb = Infinity;
+    let minRsb = Infinity;
+    for (let i = 0; i < numHMetrics; i++) {
+      const eg = encoded[i]!;
+      let adv = hmtxDv.getUint16(i * 4);
+      if (eg.contours > 0) {
+        hmtxDv.setInt16(i * 4 + 2, eg.xMin);
+        if (adv > 0 && adv < eg.xMax + 10) {
+          adv = Math.max(0, eg.xMax + 10);
+          hmtxDv.setUint16(i * 4, adv);
+        }
+        minLsb = Math.min(minLsb, eg.xMin);
+        minRsb = Math.min(minRsb, adv - eg.xMax);
+      }
+      maxAdv = Math.max(maxAdv, adv);
+    }
+    hheaDv.setUint16(10, maxAdv);
+    if (minLsb < Infinity) hheaDv.setInt16(12, minLsb);
+    if (minRsb < Infinity) hheaDv.setInt16(14, minRsb);
+    tables.set("hhea", hhea);
+    tables.set("hmtx", hmtx);
+  }
 
   const head = new Uint8Array(tables.get("head")!);
   const headDv = new DataView(head.buffer);

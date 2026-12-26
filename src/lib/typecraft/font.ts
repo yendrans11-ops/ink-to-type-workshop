@@ -1,16 +1,16 @@
 // Font assembly: project glyphs → opentype.js Font → OTF (CFF) or TTF (glyf) binaries.
 import { Font, Glyph, Path } from "opentype.js";
-import { bboxOf, type Contour } from "./contours";
+import { bboxOf, mapContours, type Contour, type P } from "./contours";
 import { buildGpos, type BaseRecordInput, type MarkRecordInput } from "./gpos";
-import { buildGsub, type CaltRule, type LigatureRule } from "./gsub";
-import { analyzeBaseAttachment, computePostBaseHookSnap, computePulliPlacement, DEFAULT_MARK_GAP } from "./matraSnapping";
+import { buildGdef, buildGsub, type CaltRule, type LigatureRule } from "./gsub";
+import { analyzeBaseAttachment, computePulliPlacement, DEFAULT_MARK_GAP } from "./matraSnapping";
 import { applyAlternateToFontContours, variantTransformFor } from "./caltGenerator";
 import { listSyllables, syllableKerning, type CpPair } from "./syllables";
 import { layoutGlyph, type GlyphParams } from "./layout";
 import { resolveNames, type ResolvedNames } from "./naming";
 import { buildNameTable, readSfnt, writeSfnt } from "./sfnt";
 import { latinLigatureById } from "./ligatures";
-import { isTamilConsonant, isTamilCp, isTamilSign, ligatureById, PULLI, type LigatureKind } from "./tamil";
+import { isTamilConsonant, isTamilCp, isTamilSign, ligatureById, PULLI, VOWEL_U, VOWEL_UU, type LigatureKind } from "./tamil";
 import { otfToTtf } from "./ttf";
 import { UNITS_PER_EM } from "./trace";
 
@@ -101,6 +101,27 @@ export function pulliComposite(cons: Contour[], pulli: Contour[], nudgeX = 0): C
   return computePulliPlacement(cons, pulli, nudgeX, PULLI_GAP).contours;
 }
 
+/** Minimum positive horizontal side-bearing padding (font units) enforced on every non-combining drawn glyph. */
+export const MIN_SIDE_BEARING = 10;
+
+/**
+ * Guarantees every non-combining glyph with contours has positive leftSideBearing and rightSideBearing
+ * padding (`>= MIN_SIDE_BEARING`) around its actual bounding box, preventing clipping or overlap in CoreText/Procreate.
+ */
+export function ensurePositiveExportMetrics(glyph: ExportGlyph, minPadding = MIN_SIDE_BEARING): ExportGlyph {
+  if (glyph.isMark || glyph.name === ".notdef" || !glyph.contours.length) return glyph;
+  const bb = bboxOf(glyph.contours);
+  if (!bb) return glyph;
+  const rxMin = Math.round(bb.xMin);
+  const rxMax = Math.round(bb.xMax);
+  const shiftX = rxMin < minPadding ? minPadding - rxMin : 0;
+  const contours = shiftX > 0 ? mapContours(glyph.contours, ([x, y]): P => [x + shiftX, y]) : glyph.contours;
+  const finalXMax = rxMax + shiftX;
+  const advance = Math.max(Math.round(glyph.advance) + shiftX, finalXMax + minPadding);
+  if (shiftX === 0 && advance === glyph.advance) return glyph;
+  return { ...glyph, contours, advance };
+}
+
 /**
  * Builds the export glyph list: .notdef, space, then every drawn glyph with a unique codepoint. Drawn Tamil
  * syllables become unencoded ligature glyphs. For Tamil it also adds consonant+pulli composites (dot snapped
@@ -139,21 +160,22 @@ export function collectExportGlyphs(
     const latLig = latinLigatureById(s.unicode);
     if (latLig) {
       const laid = layoutGlyph(s.traced, s.params, false);
-      glyphs.push({
+      glyphs.push(ensurePositiveExportMetrics({
         name: uniqueName(latLig.name),
         advance: laid.advance,
         contours: laid.contours,
         components: latLig.seq,
         ligatureKind: "latin",
-      });
+      }));
       continue;
     }
     const lig = ligatureById(s.unicode);
     const mark = lig ? false : s.isMark;
     const laid = layoutGlyph(s.traced, s.params, mark);
-    const g: ExportGlyph = lig
+    const rawGlyph: ExportGlyph = lig
       ? { name: uniqueName(s.name), advance: laid.advance, contours: laid.contours, components: lig.seq, ligatureKind: lig.kind }
       : { name: uniqueName(s.name), unicode: s.unicode, advance: laid.advance, contours: laid.contours, ...(mark ? { isMark: true } : null) };
+    const g = ensurePositiveExportMetrics(rawGlyph);
     if (s.unicode === PULLI) pulliParams.set(PULLI, s.params);
     glyphs.push(g);
     if (!lig && !mark) baseForCalt.push({ source: s, glyph: g });
@@ -181,13 +203,13 @@ export function collectExportGlyphs(
     for (const cons of [...encoded.values()]) {
       if (!isTamilConsonant(cons.unicode!) || !cons.contours.length || hasSequence.has(`${cons.unicode},${PULLI}`)) continue;
       const extra = Math.round(spacing[String.fromCodePoint(cons.unicode!, PULLI)] ?? 0);
-      glyphs.push({
+      glyphs.push(ensurePositiveExportMetrics({
         name: uniqueName(`${cons.name}_uni0BCD`),
         advance: Math.max(0, cons.advance + extra),
         contours: pulliComposite(cons.contours, pulli.contours, nudgeX),
         components: [cons.unicode!, PULLI],
         ligatureKind: "syllable",
-      });
+      }));
     }
   }
 
@@ -198,13 +220,14 @@ export function collectExportGlyphs(
     const altIdx = alt.altIndex ?? 1;
     suppliedAlts.add(`${alt.altOf}:${altIdx}`);
     const laid = layoutGlyph(alt.traced, alt.params, alt.isMark);
-    glyphs.push({
+    glyphs.push(ensurePositiveExportMetrics({
       name: uniqueName(alt.name),
       advance: laid.advance,
       contours: laid.contours,
       altOf: alt.altOf,
       altIndex: altIdx,
-    });
+      ...(alt.isMark ? { isMark: true } : null),
+    }));
   }
   if (options.calt) {
     for (const { source: s, glyph: g } of baseForCalt) {
@@ -219,13 +242,13 @@ export function collectExportGlyphs(
           rsb: Math.round(s.params.rsb * tf.scaleX),
         };
         const laid = layoutGlyph(altTraced, altParams, false);
-        glyphs.push({
+        glyphs.push(ensurePositiveExportMetrics({
           name: uniqueName(`${g.name}.alt${altIndex}`),
           advance: laid.advance,
           contours: laid.contours,
           altOf: s.unicode,
           altIndex,
-        });
+        }));
       }
     }
   }
@@ -273,40 +296,25 @@ export function buildKerningGpos(glyphs: ExportGlyph[], kerning: CpPair[]): Uint
       }
       continue;
     }
-    if (isTamilConsonant(g.unicode)) {
+    if (isTamilConsonant(g.unicode) || (g.unicode >= 0x0b85 && g.unicode <= 0x0b94)) {
       const att = analyzeBaseAttachment(g.contours, PULLI_GAP);
       if (att) {
         bases.push({
           glyph: i,
-          anchors: [
-            { x: Math.round(att.xCenter), y: Math.round(att.restY) },
-            { x: Math.round(att.rightStemX), y: Math.round(att.rightStemY) },
-          ],
+          anchors: [{ x: Math.round(att.xCenter), y: Math.round(att.restY) }],
         });
       }
     }
   }
 
-  // Also include post-base hook signs (ி 0x0BBF, ீ 0x0BC0) in mark class 1 when present alongside Tamil consonants.
-  const hookSigns = [0x0bbf, 0x0bc0];
-  for (const cp of hookSigns) {
-    const sgid = gid.get(cp);
-    const sg = sgid !== undefined ? glyphs[sgid] : undefined;
-    if (sgid === undefined || !sg?.contours.length) continue;
-    const refCons = glyphs.find((g) => g.unicode !== undefined && isTamilConsonant(g.unicode) && g.contours.length);
-    if (!refCons) continue;
-    const snap = computePostBaseHookSnap(refCons.contours, sg.contours);
-    if (snap) {
-      marks.push({ glyph: sgid, anchor: snap.signAnchor, markClass: 1 });
-    }
-  }
-
+  // Note: Spacing vowel signs (ி 0x0BBF, ீ 0x0BC0) must keep their positive horizontal advance and are
+  // handled via GSUB joined syllables or GPOS 'kern' rather than MarkToBase (which zeroes mark advance in CoreText).
   const hasMarks = marks.length > 0 && bases.length > 0;
   return buildGpos(
     pairs,
     hasMarks
       ? {
-          markToBase: { markClassCount: 2, marks, bases },
+          markToBase: { markClassCount: 1, marks, bases },
           ...(mkmkMarks.length && mkmkBases.length
             ? { markToMark: { markClassCount: 1, marks: mkmkMarks, bases: mkmkBases } }
             : {}),
@@ -315,12 +323,28 @@ export function buildKerningGpos(glyphs: ExportGlyph[], kerning: CpPair[]): Uint
   );
 }
 
-/** GSUB with Tamil ligatures, Latin 'liga' ligatures, and/or calt contextual alternates, or null when unneeded. */
+/** GDEF classification table: 1 = Base, 2 = Ligature, 3 = Mark. */
+export function buildFontGdef(glyphs: ExportGlyph[]): Uint8Array | null {
+  const hasClassifiable = glyphs.some(
+    (g) => g.isMark || Boolean(g.components?.length) || (g.unicode !== undefined && isTamilCp(g.unicode)),
+  );
+  if (!hasClassifiable) return null;
+  const classes = glyphs.map((g) => {
+    if (g.isMark || g.unicode === PULLI || g.unicode === 0x0b82) return 3;
+    if (g.components?.length) return 2;
+    return 1;
+  });
+  return buildGdef(classes);
+}
+
+/** GSUB with Tamil ligatures (akhn, abvs, blws, psts, liga), Latin 'liga', and/or 'calt', or null when unneeded. */
 export function buildTamilGsub(glyphs: ExportGlyph[]): Uint8Array | null {
   const hasTamil = glyphs.some((g) => (g.unicode !== undefined && isTamilCp(g.unicode)) || g.components);
   const gid = new Map<number, number>();
   glyphs.forEach((g, i) => g.unicode !== undefined && gid.set(g.unicode, i));
   const conjuncts: LigatureRule[] = [];
+  const aboveSyllables: LigatureRule[] = [];
+  const belowSyllables: LigatureRule[] = [];
   const syllables: LigatureRule[] = [];
   const latinLigatures: LigatureRule[] = [];
   const caltMap = new Map<number, { alt1?: number; alt2?: number }>();
@@ -341,8 +365,18 @@ export function buildTamilGsub(glyphs: ExportGlyph[]): Uint8Array | null {
     if (ids.some((id) => id === undefined)) return;
     if (g.ligatureKind === "latin" || g.components.every((c) => !isTamilCp(c))) {
       latinLigatures.push({ components: ids as number[], glyph: i });
+    } else if (g.ligatureKind === "conjunct") {
+      conjuncts.push({ components: ids as number[], glyph: i });
     } else {
-      (g.ligatureKind === "conjunct" ? conjuncts : syllables).push({ components: ids as number[], glyph: i });
+      const rule: LigatureRule = { components: ids as number[], glyph: i };
+      syllables.push(rule);
+      const sign = g.components[g.components.length - 1];
+      if (sign === VOWEL_U || sign === VOWEL_UU) {
+        belowSyllables.push(rule);
+      } else {
+        // Pulli (்) and above-base / post-base hook signs (ி, ீ)
+        aboveSyllables.push(rule);
+      }
     }
   });
 
@@ -354,7 +388,7 @@ export function buildTamilGsub(glyphs: ExportGlyph[]): Uint8Array | null {
   }
 
   if (!hasTamil && !calt.length && !latinLigatures.length) return null;
-  return buildGsub({ conjuncts, syllables, ligatures: latinLigatures, calt });
+  return buildGsub({ conjuncts, aboveSyllables, belowSyllables, syllables, ligatures: latinLigatures, calt });
 }
 
 export const buildFontGsub = buildTamilGsub;
@@ -375,16 +409,19 @@ function toOpentypePath(contours: Contour[]): Path {
 
 export function buildFont(glyphs: ExportGlyph[], meta: FontMeta, metrics: Metrics): Font {
   const n = resolveNames(meta);
-  const otGlyphs = glyphs.map(
-    (g) =>
-      new Glyph({
-        name: g.name,
-        unicode: g.unicode,
-        unicodes: g.unicode !== undefined ? [g.unicode] : [],
-        advanceWidth: g.advance,
-        path: toOpentypePath(g.contours),
-      }),
-  );
+  const otGlyphs = glyphs.map((raw) => {
+    const g = ensurePositiveExportMetrics(raw);
+    const bb = g.contours.length ? bboxOf(g.contours) : null;
+    const lsb = bb ? Math.round(bb.xMin) : 0;
+    return new Glyph({
+      name: g.name,
+      unicode: g.unicode,
+      unicodes: g.unicode !== undefined ? [g.unicode] : [],
+      advanceWidth: g.advance,
+      leftSideBearing: lsb,
+      path: toOpentypePath(g.contours),
+    });
+  });
   // The name table, weight and style bits opentype.js writes are replaced in finalizeSfnt; these feed the CFF top dict and preview.
   return new Font({
     familyName: n.legacyFamily,
@@ -405,11 +442,18 @@ export function buildFont(glyphs: ExportGlyph[], meta: FontMeta, metrics: Metric
 }
 
 /** Writes our name table and the style/version/embedding fields opentype.js doesn't expose, with fresh checksums. */
-export function finalizeSfnt(buf: ArrayBuffer, n: ResolvedNames, gsub: Uint8Array | null = null, gpos: Uint8Array | null = null): ArrayBuffer {
+export function finalizeSfnt(
+  buf: ArrayBuffer,
+  n: ResolvedNames,
+  gsub: Uint8Array | null = null,
+  gpos: Uint8Array | null = null,
+  gdef: Uint8Array | null = null,
+): ArrayBuffer {
   const sfnt = readSfnt(buf);
   sfnt.tables.delete("ltag");
   if (gsub) sfnt.tables.set("GSUB", gsub);
   if (gpos) sfnt.tables.set("GPOS", gpos);
+  if (gdef) sfnt.tables.set("GDEF", gdef);
   sfnt.tables.set("name", buildNameTable(n.records));
   const head = sfnt.tables.get("head");
   if (head) {
@@ -430,12 +474,20 @@ export function finalizeSfnt(buf: ArrayBuffer, n: ResolvedNames, gsub: Uint8Arra
 }
 
 export function buildOtf(glyphs: ExportGlyph[], meta: FontMeta, metrics: Metrics, kerning: CpPair[] = []): ArrayBuffer {
-  const raw = buildFont(glyphs, meta, metrics).toArrayBuffer();
-  return finalizeSfnt(raw, resolveNames(meta), buildTamilGsub(glyphs), buildKerningGpos(glyphs, kerning));
+  const normalized = glyphs.map((g) => ensurePositiveExportMetrics(g));
+  const raw = buildFont(normalized, meta, metrics).toArrayBuffer();
+  return finalizeSfnt(
+    raw,
+    resolveNames(meta),
+    buildTamilGsub(normalized),
+    buildKerningGpos(normalized, kerning),
+    buildFontGdef(normalized),
+  );
 }
 
 export function buildTtf(glyphs: ExportGlyph[], meta: FontMeta, metrics: Metrics, kerning: CpPair[] = []): ArrayBuffer {
-  return otfToTtf(buildOtf(glyphs, meta, metrics, kerning), glyphs.map((g) => g.contours));
+  const normalized = glyphs.map((g) => ensurePositiveExportMetrics(g));
+  return otfToTtf(buildOtf(normalized, meta, metrics, kerning), normalized.map((g) => g.contours));
 }
 
 /** PostScript name (name ID 6): the custom one if valid, else ASCII-only "Family-Style". */

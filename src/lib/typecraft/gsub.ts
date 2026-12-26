@@ -5,6 +5,8 @@ export type LigatureRule = { components: number[]; glyph: number }; // glyph ids
 export type CaltRule = { base: number; alt1: number; alt2: number }; // glyph ids for base -> .alt1 -> .alt2
 export type GsubInput = {
   conjuncts?: LigatureRule[];
+  aboveSyllables?: LigatureRule[]; // 'abvs': pulli (்) and above-base vowel signs (ி, ீ)
+  belowSyllables?: LigatureRule[]; // 'blws': below-base u/uu vowel signs (ு, ூ)
   syllables?: LigatureRule[];
   ligatures?: LigatureRule[]; // Generic/Latin standard ligatures for 'liga'
   calt?: CaltRule[];
@@ -134,13 +136,27 @@ function caltChainLookup(rules: CaltRule[], alt1LookupIdx: number, alt2LookupIdx
   return lookup.bytes;
 }
 
-export function buildGsub({ conjuncts = [], syllables = [], ligatures = [], calt = [] }: GsubInput): Uint8Array {
+export function buildGsub({
+  conjuncts = [],
+  aboveSyllables = [],
+  belowSyllables = [],
+  syllables = [],
+  ligatures = [],
+  calt = [],
+}: GsubInput): Uint8Array {
   const lookups: number[][] = [];
+  // Longer conjuncts (க்ஷ, ஸ்ரீ) MUST appear before 2-glyph abvs/psts/liga rules in the LookupList.
   const conjunctIdx = conjuncts.length ? lookups.push(ligatureLookup(conjuncts)) - 1 : -1;
+  const abvsIdx = aboveSyllables.length ? lookups.push(ligatureLookup(aboveSyllables)) - 1 : -1;
+  const blwsIdx = belowSyllables.length ? lookups.push(ligatureLookup(belowSyllables)) - 1 : -1;
   const syllableIdx = syllables.length ? lookups.push(ligatureLookup(syllables)) - 1 : -1;
   const latinLigaIdx = ligatures.length ? lookups.push(ligatureLookup(ligatures)) - 1 : -1;
 
-  const allTamilLiga = [conjunctIdx, syllableIdx].filter((i) => i >= 0);
+  // Fallback for callers that pass only `syllables` without splitting `aboveSyllables`/`belowSyllables`.
+  const allTamilLiga =
+    syllableIdx >= 0
+      ? [conjunctIdx, syllableIdx].filter((i) => i >= 0)
+      : [conjunctIdx, abvsIdx, blwsIdx].filter((i) => i >= 0);
   const allLatinLiga = [latinLigaIdx].filter((i) => i >= 0);
 
   let caltIdx = -1;
@@ -150,18 +166,20 @@ export function buildGsub({ conjuncts = [], syllables = [], ligatures = [], calt
     caltIdx = lookups.push(caltChainLookup(calt, single1Idx, single2Idx)) - 1;
   }
 
-  // Features MUST be sorted alphabetically by tag: 'akhn', 'calt', 'liga', 'psts'.
+  // Features MUST be sorted alphabetically by tag: 'abvs', 'akhn', 'blws', 'calt', 'liga', 'psts'.
   const features: FeatureDef[] = [];
+  if (abvsIdx >= 0) features.push({ tag: "abvs", lookups: [abvsIdx] });
   if (conjunctIdx >= 0) features.push({ tag: "akhn", lookups: [conjunctIdx] });
+  if (blwsIdx >= 0) features.push({ tag: "blws", lookups: [blwsIdx] });
   if (caltIdx >= 0) features.push({ tag: "calt", lookups: [caltIdx] });
   const combinedLigaLookups = [...allTamilLiga, ...allLatinLiga];
   if (combinedLigaLookups.length) features.push({ tag: "liga", lookups: combinedLigaLookups });
   if (syllableIdx >= 0) features.push({ tag: "psts", lookups: [syllableIdx] });
 
   const fi = (tag: string) => features.findIndex((f) => f.tag === tag);
-  const dflt = [fi("calt"), fi("liga")].filter((i) => i >= 0);
+  const dflt = [fi("abvs"), fi("akhn"), fi("blws"), fi("calt"), fi("liga"), fi("psts")].filter((i) => i >= 0);
   const latn = [fi("calt"), fi("liga")].filter((i) => i >= 0);
-  const indic = [fi("akhn"), fi("calt"), fi("psts")].filter((i) => i >= 0);
+  const indic = [fi("abvs"), fi("akhn"), fi("blws"), fi("calt"), fi("liga"), fi("psts")].filter((i) => i >= 0);
   const hasLatin = caltIdx >= 0 || latinLigaIdx >= 0;
   const scripts: ScriptDef[] = [
     { tag: "DFLT", features: dflt },
@@ -171,6 +189,22 @@ export function buildGsub({ conjuncts = [], syllables = [], ligatures = [], calt
   ];
 
   return layoutTable(scripts, features, lookups, "GSUB");
+}
+
+/** OpenType GDEF v1.0 GlyphClassDef: 1 = Base, 2 = Ligature, 3 = Mark. */
+export function buildGdef(glyphClasses: number[]): Uint8Array {
+  const w = new Writer();
+  w.u16(1); // majorVersion
+  w.u16(0); // minorVersion
+  w.u16(12); // glyphClassDefOffset right after 12-byte header
+  w.u16(0); // attachListOffset
+  w.u16(0); // ligCaretListOffset
+  w.u16(0); // markAttachClassDefOffset
+  w.u16(1); // ClassDef Format 1
+  w.u16(0); // startGlyphID
+  w.u16(glyphClasses.length);
+  for (const cls of glyphClasses) w.u16(cls);
+  return new Uint8Array(w.bytes);
 }
 
 export type ScriptDef = { tag: string; features: number[] };
