@@ -17,6 +17,7 @@ import { FONT_WEIGHT_VARIANTS, WEIGHT_SPECS, type FontWeightVariant } from "@/li
 import { syllablesInText } from "@/lib/typecraft/tamil";
 import { SPECIMENS } from "@/lib/typecraft/specimens";
 import { DownloadOtfButton } from "@/components/typecraft/DownloadOtfButton";
+import { ExportPackCard } from "@/components/typecraft/ExportPackCard";
 import { InstallProfileButton } from "@/components/typecraft/InstallProfileButton";
 
 export const Route = createFileRoute("/export")({
@@ -166,10 +167,13 @@ function ExportPage() {
         <div className="grid grid-cols-2 gap-2">
           <DownloadOtfButton kind="ttf" label="TTF" className="h-12" />
           <DownloadOtfButton kind="otf" label="OTF" className="h-12" />
+          <DownloadOtfButton kind="woff2" label="WOFF2" className="h-12" />
+          <DownloadOtfButton kind="woff" label="WOFF" className="h-12" />
         </div>
+        <ExportPackCard />
         <InstallProfileButton className="w-full h-12" />
         <p className="text-xs text-muted-foreground">
-          {compiled ? `${compiled.drawnCount} glyphs` : "…"} · TTF works everywhere; OTF keeps the smoothest curves; Profile installs natively on iPad/iPhone.
+          {compiled ? `${compiled.drawnCount} glyphs` : "…"} · TTF/OTF for desktop &amp; Procreate; WOFF2/WOFF + CSS for websites; Profile installs natively on iPad/iPhone.
         </p>
       </aside>
       </div>
