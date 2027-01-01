@@ -29,6 +29,15 @@ async function reloadFreshDocument() {
   }
 }
 
+function recoverModuleLoad(error: unknown) {
+  if (!isModuleLoadError(error) || !navigator.onLine) return;
+  try {
+    if (reserveModuleReload(error, window.sessionStorage)) void reloadFreshDocument();
+  } catch {
+    // Keep manual recovery available when Safari blocks session storage.
+  }
+}
+
 function NotFoundComponent() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
@@ -59,14 +68,7 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
     // Wait for connectivity before spending the single automatic retry. A fresh
     // document also bypasses an outdated cached HTML entry on iPad Safari.
     const recover = () => {
-      if (!isModuleLoadError(error) || !navigator.onLine) return;
-      try {
-        if (reserveModuleReload(error, window.sessionStorage)) {
-          void reloadFreshDocument();
-        }
-      } catch {
-        // Safari private-mode storage can be unavailable: retain manual recovery.
-      }
+      recoverModuleLoad(error);
     };
     recover();
     window.addEventListener("online", recover);
@@ -174,9 +176,26 @@ function RootComponent() {
     const save = () => document.visibilityState === "hidden" && void flushProjectWrite();
     document.addEventListener("visibilitychange", save);
     window.addEventListener("pagehide", save);
+    // Some lazy-import rejections escape the route boundary entirely. Recover
+    // those too, using the same persisted retry limit and save-before-reload.
+    let pendingImportError: unknown;
+    const onFailure = (error: unknown) => {
+      if (!isModuleLoadError(error)) return;
+      pendingImportError = error;
+      recoverModuleLoad(error);
+    };
+    const onRejection = (event: PromiseRejectionEvent) => onFailure(event.reason);
+    const onError = (event: ErrorEvent) => onFailure(event.error ?? event.message);
+    const onOnline = () => recoverModuleLoad(pendingImportError);
+    window.addEventListener("unhandledrejection", onRejection);
+    window.addEventListener("error", onError);
+    window.addEventListener("online", onOnline);
     return () => {
       document.removeEventListener("visibilitychange", save);
       window.removeEventListener("pagehide", save);
+      window.removeEventListener("unhandledrejection", onRejection);
+      window.removeEventListener("error", onError);
+      window.removeEventListener("online", onOnline);
     };
   }, []);
 

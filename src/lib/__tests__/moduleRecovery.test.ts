@@ -36,6 +36,23 @@ describe("module download recovery", () => {
     expect(reserveModuleReload(error, storage, 160_000)).toBe(true);
   });
 
+  it("recognizes import failures wrapped by concurrent rendering", () => {
+    const error = new Error("There was an error during concurrent rendering", {
+      cause: new TypeError("Importing a module script failed."),
+    });
+    expect(isModuleLoadError(error)).toBe(true);
+    const storage = memoryStorage();
+    expect(reserveModuleReload(error, storage, 100_000)).toBe(true);
+    expect(reserveModuleReload(error, storage, 100_001)).toBe(false);
+  });
+
+  it("stops at circular causes and does not classify unrelated rendering errors", () => {
+    const error: { message: string; cause?: unknown } = { message: "Rendering failed" };
+    error.cause = error;
+    expect(isModuleLoadError(error)).toBe(false);
+    expect(isModuleLoadError(new Error("Concurrent rendering failed", { cause: new Error("Invalid glyph") }))).toBe(false);
+  });
+
   it("does not reload for unrelated errors or when session storage is unavailable", () => {
     expect(reserveModuleReload(new Error("Drawing error"), memoryStorage(), 100_000)).toBe(false);
     const unavailable = {

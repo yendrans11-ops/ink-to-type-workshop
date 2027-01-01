@@ -10,8 +10,18 @@ export function moduleRecoveryUrl(href: string, now = Date.now()): string {
 
 /** Safari, Chromium and Firefox use different messages for a failed lazy import. */
 export function isModuleLoadError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  return /importing a module script failed|failed to fetch dynamically imported module|error loading dynamically imported module|failed to load module script|loading chunk .+ failed/i.test(message);
+  // React can wrap the actual import failure in a concurrent-rendering error.
+  // Follow causes without looping on malformed/circular error objects.
+  const seen = new Set<unknown>();
+  let current = error;
+  while (current != null && !seen.has(current)) {
+    seen.add(current);
+    const message = typeof current === "string" ? current
+      : typeof current === "object" && "message" in current && typeof current.message === "string" ? current.message : "";
+    if (/importing a module script failed|failed to fetch dynamically imported module|error loading dynamically imported module|failed to load module script|loading chunk .+ failed/i.test(message)) return true;
+    current = typeof current === "object" && "cause" in current ? current.cause : undefined;
+  }
+  return false;
 }
 
 /** At most one reload per minute; unavailable storage must never cause a reload loop. */
