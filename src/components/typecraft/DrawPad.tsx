@@ -1,5 +1,7 @@
 // Square Apple Pencil / touch / mouse drawing surface spanning the whole em, with the project's metric guides.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Grid3X3, ZoomIn, ZoomOut } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { toSvgD, type Contour } from "@/lib/typecraft/contours";
 import {
   CANVAS_HEADROOM,
@@ -93,6 +95,34 @@ const U = UNITS_PER_EM;
 const PAD_X0 = -CANVAS_SIDE_PAD;
 const PAD_Y0 = -CANVAS_HEADROOM;
 const PAD_SPAN = U + CANVAS_HEADROOM; // 1120 × 1120 square viewport giving +120u ascender headroom (>200u above capHeight)
+
+type DrawView = { scale: number; tx: number; ty: number };
+const MIN_DRAW_ZOOM = 1;
+const MAX_DRAW_ZOOM = 5;
+
+function clampDrawView(scale: number, tx: number, ty: number, width: number, height: number): DrawView {
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  const s = Math.max(MIN_DRAW_ZOOM, Math.min(MAX_DRAW_ZOOM, scale));
+  if (s <= 1.01) return { scale: 1, tx: 0, ty: 0 };
+  return {
+    scale: s,
+    tx: Math.max(w * (1 - s), Math.min(0, tx)),
+    ty: Math.max(h * (1 - s), Math.min(0, ty)),
+  };
+}
+
+function zoomDrawView(current: DrawView, requestedScale: number, anchor: { x: number; y: number }, width: number, height: number): DrawView {
+  const scale = Math.max(MIN_DRAW_ZOOM, Math.min(MAX_DRAW_ZOOM, requestedScale));
+  const ratio = scale / current.scale;
+  return clampDrawView(
+    scale,
+    anchor.x - (anchor.x - current.tx) * ratio,
+    anchor.y - (anchor.y - current.ty) * ratio,
+    width,
+    height,
+  );
+}
 
 type SnappedShapeState =
   | {
@@ -215,7 +245,8 @@ export function DrawPad({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const inkRef = useRef<HTMLSpanElement>(null);
   const [px, setPx] = useState(0);
-  const [view, setView] = useState<{ scale: number; tx: number; ty: number }>({ scale: 1, tx: 0, ty: 0 });
+  const [view, setView] = useState<DrawView>({ scale: 1, tx: 0, ty: 0 });
+  const [showGrid, setShowGrid] = useState(true);
   const viewRef = useRef(view);
   viewRef.current = view;
   const active = useRef<ActiveStrokeState | null>(null);
@@ -634,21 +665,11 @@ export function DrawPad({
       };
     };
 
-    const clampView = (scale: number, tx: number, ty: number) => {
-      const w = wrap.clientWidth || 1;
-      const h = wrap.clientHeight || 1;
-      const s = Math.max(1, Math.min(5, scale));
-      if (s <= 1.01) return { scale: 1, tx: 0, ty: 0 };
-      const minTx = w * (1 - s);
-      const minTy = h * (1 - s);
-      return {
-        scale: s,
-        tx: Math.max(minTx, Math.min(0, tx)),
-        ty: Math.max(minTy, Math.min(0, ty)),
-      };
-    };
+    const clampView = (scale: number, tx: number, ty: number) =>
+      clampDrawView(scale, tx, ty, wrap.clientWidth || 1, wrap.clientHeight || 1);
 
     const onTouchStart = (e: TouchEvent) => {
+      if (e.target instanceof Element && e.target.closest("[data-draw-controls]")) return;
       const count = e.touches.length;
       if (count >= 2) {
         // Multi-touch detected! Palm rejection guard: immediately cancel and discard any in-flight touch stroke.
@@ -863,6 +884,46 @@ export function DrawPad({
       wrap.removeEventListener("touchcancel", onTouchCancel);
     };
   }, []);
+
+  // Native non-passive wheel handling keeps trackpad pinch and mouse-wheel zoom inside the drawing pad.
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.target instanceof Element && e.target.closest("[data-draw-controls]")) return;
+      e.preventDefault();
+      const rect = wrap.getBoundingClientRect();
+      const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1);
+      const current = viewRef.current;
+      const next = zoomDrawView(
+        current,
+        current.scale * Math.exp(-dy * 0.0015),
+        { x: e.clientX - rect.left, y: e.clientY - rect.top },
+        rect.width,
+        rect.height,
+      );
+      viewRef.current = next;
+      setView(next);
+    };
+    wrap.addEventListener("wheel", onWheel, { passive: false });
+    return () => wrap.removeEventListener("wheel", onWheel);
+  }, []);
+
+  const zoomBy = (factor: number) => {
+    const wrap = wrapRef.current;
+    const width = wrap?.clientWidth || 1;
+    const height = wrap?.clientHeight || 1;
+    const current = viewRef.current;
+    const next = zoomDrawView(current, current.scale * factor, { x: width / 2, y: height / 2 }, width, height);
+    viewRef.current = next;
+    setView(next);
+  };
+
+  const resetZoom = () => {
+    const next = { scale: 1, tx: 0, ty: 0 };
+    viewRef.current = next;
+    setView(next);
+  };
 
   const point = (e: { clientX: number; clientY: number; pressure: number; pointerType: string }, rect?: DOMRect) => {
     const r = rect ?? canvasRef.current?.getBoundingClientRect();
@@ -1410,6 +1471,7 @@ export function DrawPad({
   ].map((l) => ({ ...l, y: unitsToPadY(l.v) * U }));
 
   const m = 24;
+  const gridSteps = Array.from({ length: 12 }, (_, i) => i * 100 - 100);
   const xMinPad = PAD_X0;
   const xMaxPad = PAD_X0 + PAD_SPAN;
   const yMinPad = PAD_Y0;
@@ -1482,27 +1544,37 @@ export function DrawPad({
       >
         <svg viewBox={`${PAD_X0} ${PAD_Y0} ${PAD_SPAN} ${PAD_SPAN}`} className="absolute inset-0 size-full" aria-hidden>
           <path d={`M${xMinPad} ${yMinPad}H${xMaxPad}V${yMaxPad}H${xMinPad}Z M${xMinPad + m} ${yMinPad + m}V${yMaxPad - m}H${xMaxPad - m}V${yMinPad + m}Z`} fillRule="evenodd" className="fill-muted/70" />
-          {Array.from({ length: 12 }, (_, i) => i * 100 - 100).map((t) => (
-            <line key={t} x1={xMinPad} x2={xMinPad + (t % 500 === 0 ? 18 : 10)} y1={unitsToPadY(TILE_ASCENDER - t) * U} y2={unitsToPadY(TILE_ASCENDER - t) * U} className="stroke-muted-foreground/40" strokeWidth={1.5} />
-          ))}
-          <line x1={U / 2} x2={U / 2} y1={yMinPad + m} y2={yMaxPad - m} className="stroke-guide-soft" strokeWidth={1.5} strokeDasharray="6 10" />
-          {latinLig && (
-            <g aria-hidden>
-              {/* Dual-character rhythm guides & organic crossbar/join bridge for Anti-Robot ligatures */}
-              <line x1={U * 0.25} x2={U * 0.25} y1={yMinPad + m} y2={yMaxPad - m} className="stroke-guide-soft/60" strokeWidth={1.25} strokeDasharray="4 10" />
-              <line x1={U * 0.75} x2={U * 0.75} y1={yMinPad + m} y2={yMaxPad - m} className="stroke-guide-soft/60" strokeWidth={1.25} strokeDasharray="4 10" />
-              <path
-                d={`M${U * 0.3} ${joinBridgeY} Q${U * 0.5} ${joinBridgeY - 48} ${U * 0.7} ${joinBridgeY}`}
-                fill="none"
-                className="stroke-proof/45"
-                strokeWidth={2.5}
-                strokeDasharray="10 8"
-              />
+          {showGrid && (
+            <g data-testid="drawing-grid">
+              {gridSteps.map((t) => (
+                <g key={`grid-${t}`} className={t % 500 === 0 ? "stroke-muted-foreground/25" : "stroke-muted-foreground/15"} strokeWidth={t % 500 === 0 ? 1.5 : 0.75}>
+                  <line x1={t} x2={t} y1={yMinPad} y2={yMaxPad} />
+                  <line x1={xMinPad} x2={xMaxPad} y1={t} y2={t} />
+                </g>
+              ))}
+              {gridSteps.map((t) => (
+                <line key={`tick-${t}`} x1={xMinPad} x2={xMinPad + (t % 500 === 0 ? 18 : 10)} y1={unitsToPadY(TILE_ASCENDER - t) * U} y2={unitsToPadY(TILE_ASCENDER - t) * U} className="stroke-muted-foreground/40" strokeWidth={1.5} />
+              ))}
+              <line x1={U / 2} x2={U / 2} y1={yMinPad + m} y2={yMaxPad - m} className="stroke-guide-soft" strokeWidth={1.5} strokeDasharray="6 10" />
+              {latinLig && (
+                <g aria-hidden>
+                  {/* Dual-character rhythm guides & organic crossbar/join bridge for Anti-Robot ligatures */}
+                  <line x1={U * 0.25} x2={U * 0.25} y1={yMinPad + m} y2={yMaxPad - m} className="stroke-guide-soft/60" strokeWidth={1.25} strokeDasharray="4 10" />
+                  <line x1={U * 0.75} x2={U * 0.75} y1={yMinPad + m} y2={yMaxPad - m} className="stroke-guide-soft/60" strokeWidth={1.25} strokeDasharray="4 10" />
+                  <path
+                    d={`M${U * 0.3} ${joinBridgeY} Q${U * 0.5} ${joinBridgeY - 48} ${U * 0.7} ${joinBridgeY}`}
+                    fill="none"
+                    className="stroke-proof/45"
+                    strokeWidth={2.5}
+                    strokeDasharray="10 8"
+                  />
+                </g>
+              )}
+              {lines.map((l) => (
+                <line key={l.key} x1={xMinPad} x2={xMaxPad} y1={l.y} y2={l.y} className={l.strong ? "stroke-guide" : "stroke-guide-soft"} strokeWidth={l.strong ? 4 : 2.5} strokeDasharray={l.strong || l.key === "ascender" || l.key === "desc" ? undefined : "14 12"} />
+              ))}
             </g>
           )}
-          {lines.map((l) => (
-            <line key={l.key} x1={xMinPad} x2={xMaxPad} y1={l.y} y2={l.y} className={l.strong ? "stroke-guide" : "stroke-guide-soft"} strokeWidth={l.strong ? 4 : 2.5} strokeDasharray={l.strong || l.key === "ascender" || l.key === "desc" ? undefined : "14 12"} />
-          ))}
           {ghost && (
             <FittedGlyphGuide
               text={ghost}
@@ -1636,8 +1708,36 @@ export function DrawPad({
           );
         })}
       </div>
+      <div
+        data-draw-controls="true"
+        role="group"
+        aria-label="Drawing view controls"
+        className="absolute left-3 top-3 z-30 flex items-center gap-1 rounded-xl border border-border/80 bg-background/95 p-1 shadow-md backdrop-blur"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <Button type="button" variant="ghost" size="icon" className="size-11" onClick={() => zoomBy(0.8)} disabled={view.scale <= MIN_DRAW_ZOOM} aria-label="Zoom out" title="Zoom out">
+          <ZoomOut />
+        </Button>
+        <span data-testid="draw-zoom-level" className="w-11 text-center font-mono text-[0.65rem] tabular-nums text-muted-foreground">{Math.round(view.scale * 100)}%</span>
+        <Button type="button" variant="ghost" size="icon" className="size-11" onClick={() => zoomBy(1.25)} disabled={view.scale >= MAX_DRAW_ZOOM} aria-label="Zoom in" title="Zoom in">
+          <ZoomIn />
+        </Button>
+        <Button
+          type="button"
+          variant={showGrid ? "secondary" : "ghost"}
+          size="icon"
+          className="size-11"
+          onClick={() => setShowGrid((value) => !value)}
+          aria-label="Drawing grid"
+          aria-pressed={showGrid}
+          title={showGrid ? "Grid on — tap to hide" : "Grid off — tap to show"}
+        >
+          <Grid3X3 />
+        </Button>
+      </div>
+
       <div className="pointer-events-none absolute inset-0 font-mono text-[0.62rem] leading-none text-muted-foreground sm:text-[0.7rem]">
-        {lines.map((l) => (
+        {showGrid && lines.map((l) => (
           <span key={l.key} className={cn("absolute right-2 rounded bg-sheet/80 px-1 py-0.5", l.strong && "text-guide")} style={{ top: `${(((l.y - PAD_Y0) / PAD_SPAN) * view.scale * (px || 1) + view.ty) / (px || 1) * 100}%`, translate: (l.y - PAD_Y0) < PAD_SPAN * 0.06 ? "0 30%" : "0 -115%" }}>
             {l.label} {l.v}
           </span>
@@ -1647,7 +1747,8 @@ export function DrawPad({
       {view.scale > 1 && (
         <button
           type="button"
-          onClick={(e) => { e.stopPropagation(); setView({ scale: 1, tx: 0, ty: 0 }); }}
+          data-draw-controls="true"
+          onClick={(e) => { e.stopPropagation(); resetZoom(); }}
           className="absolute right-3 bottom-3 z-10 flex h-9 items-center gap-1.5 rounded-full border border-border/80 bg-background/95 px-3 text-xs font-mono font-medium text-foreground shadow-md backdrop-blur hover:bg-accent touch-none select-none [-webkit-user-select:none]"
           aria-label="Reset zoom"
         >
