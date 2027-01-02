@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
-import { FolderOpen, Move, PenLine, Save } from "lucide-react";
+import { FolderOpen, Loader2, Move, PenLine, Plus, Save } from "lucide-react";
+import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,6 +16,7 @@ import { Loading } from "@/components/typecraft/EmptyProject";
 import { strokesToTile, type Stroke } from "@/lib/typecraft/drawing";
 import { FREE_EXPORT_LABEL, isFreeCp } from "@/lib/typecraft/exportTier";
 import { useProject } from "@/lib/typecraft/store";
+import { startBlankProject } from "@/lib/typecraft/library";
 import { buildTemplateLayout } from "@/lib/typecraft/template";
 import { retraceGlyph } from "@/lib/typecraft/tracer";
 import { useFullExport } from "@/lib/typecraft/useFullExport";
@@ -61,6 +63,8 @@ function GridPage() {
   const [editMode, setEditMode] = useState<"draw" | "transform">("draw");
   const [saveOpen, setSaveOpen] = useState(false);
   const [myFontsOpen, setMyFontsOpen] = useState(false);
+  const [newFontOpen, setNewFontOpen] = useState(false);
+  const [creatingFont, setCreatingFont] = useState(false);
   const [text, setText] = useState("Handwritten fonts, 0123 & more! தமிழ் கையெழுத்து");
   const { full } = useFullExport();
   const cloud = useCloudSave();
@@ -88,6 +92,21 @@ function GridPage() {
     [slot, cloud],
   );
 
+  const createFont = async () => {
+    setCreatingFont(true);
+    try {
+      await startBlankProject();
+      setOpenId(null);
+      setFilter("all");
+      setNewFontOpen(false);
+      toast.success("New font ready — choose a character to start drawing.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Couldn't create a new font");
+    } finally {
+      setCreatingFont(false);
+    }
+  };
+
   if (!hydrated) return <Loading />;
 
   return (
@@ -101,6 +120,9 @@ function GridPage() {
             </div>
             <div className="flex flex-col items-end gap-1">
               <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button variant="outline" className="h-11" onClick={() => setNewFontOpen(true)}>
+                  <Plus /> Create new font
+                </Button>
                 <Button variant="outline" className="h-11" onClick={() => setMyFontsOpen(true)}>
                   <FolderOpen /> My fonts
                 </Button>
@@ -179,6 +201,19 @@ function GridPage() {
 
       <SaveFontDialog open={saveOpen} onOpenChange={setSaveOpen} />
       <MyFontsDialog open={myFontsOpen} onOpenChange={setMyFontsOpen} />
+      <Dialog open={newFontOpen} onOpenChange={(open) => !creatingFont && setNewFontOpen(open)}>
+        <DialogContent className="max-w-sm" onEscapeKeyDown={(event) => creatingFont && event.preventDefault()} onPointerDownOutside={(event) => creatingFont && event.preventDefault()}>
+          <DialogTitle>Create new font</DialogTitle>
+          <DialogDescription>Your current font's characters will be saved in My fonts on this device before a blank font opens here.</DialogDescription>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="outline" className="h-11" disabled={creatingFont} onClick={() => setNewFontOpen(false)}>Cancel</Button>
+            <Button className="h-11" disabled={creatingFont} onClick={() => void createFont()}>
+              {creatingFont ? <Loader2 className="animate-spin" /> : <Plus />}
+              {creatingFont ? "Creating…" : "Create new font"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
