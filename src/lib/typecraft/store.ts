@@ -126,9 +126,9 @@ export const newProjectId = () =>
   typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 /** A fresh, empty project with default character sets, metrics and font details. */
-export function emptyProject(): ProjectData {
+export function emptyProject(projectId = newProjectId()): ProjectData {
   return {
-    projectId: newProjectId(),
+    projectId,
     charsetIds: DEFAULT_CHARSETS,
     customCharsets: [],
     extraChars: "",
@@ -165,7 +165,7 @@ export function projectSnapshot(s: ProjectData): ProjectData {
 
 /** Fills fields that older saved projects don't have yet. */
 export function normalizeProject(p: Partial<ProjectData>): ProjectData {
-  const base = emptyProject();
+  const base = emptyProject(p.projectId ?? newProjectId());
   return {
     ...base,
     ...p,
@@ -203,7 +203,8 @@ export async function flushProjectWrite(): Promise<void> {
 export const useProject = create<ProjectState>()(
   persist(
     (set, get) => ({
-      ...emptyProject(),
+      // Worker startup cannot use randomness. Assign a real id after browser hydration.
+      ...emptyProject(""),
       hydrated: false,
       selectedId: null,
       batchMode: false,
@@ -402,6 +403,12 @@ export const useProject = create<ProjectState>()(
     },
   ),
 );
+
+/** Called only after the browser has finished restoring the saved project. */
+export function finishProjectHydration(): void {
+  const current = useProject.getState();
+  useProject.setState({ projectId: current.projectId || newProjectId(), hydrated: true });
+}
 
 /** Ids a parameter edit applies to: the batch selection in batch mode, else the selected glyph. */
 export function targetIds(s: Pick<ProjectState, "batchMode" | "batchIds" | "selectedId">): string[] {
