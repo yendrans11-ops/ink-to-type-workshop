@@ -9,9 +9,11 @@ import {
   Eraser,
   Eye,
   Feather,
+  Grid3X3,
   Highlighter,
   Lasso,
   ListChecks,
+  Maximize2,
   MousePointer2,
   Move,
   PanelRightClose,
@@ -25,6 +27,8 @@ import {
   Trash2,
   Undo2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -37,7 +41,7 @@ import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { CharacterSheet, isDrawn } from "@/components/typecraft/CharacterSheet";
 import { CaliperControls, FlatNibAngleSlider, QuickShapeDelaySlider } from "@/components/typecraft/CaliperControls";
-import { DrawPad, type DrawTool } from "@/components/typecraft/DrawPad";
+import { DrawPad, MAX_DRAW_ZOOM, MIN_DRAW_ZOOM, type DrawTool } from "@/components/typecraft/DrawPad";
 import { NodeStylePanel, type NodeInspectorData } from "@/components/typecraft/NodeStylePopup";
 import { InstallProfileButton } from "@/components/typecraft/InstallProfileButton";
 import { Loading } from "@/components/typecraft/EmptyProject";
@@ -166,6 +170,8 @@ function DrawPage() {
     }
   });
   const [outline, setOutline] = useState(true);
+  const [canvasZoom, setCanvasZoom] = useState(MIN_DRAW_ZOOM);
+  const [squareGrid, setSquareGrid] = useState(true);
 
   const updateGuideOpacity = useCallback((val: number) => {
     const clamped = Math.max(0, Math.min(0.5, val));
@@ -306,6 +312,10 @@ function DrawPage() {
       setGuideOpacity={updateGuideOpacity}
       outline={outline}
       setOutline={setOutline}
+      canvasZoom={canvasZoom}
+      onCanvasZoomChange={setCanvasZoom}
+      squareGrid={squareGrid}
+      onSquareGridChange={setSquareGrid}
       onPrev={() => go(-1)}
       onNext={() => go(1)}
       onNextEmpty={nextEmpty}
@@ -531,6 +541,10 @@ type WorkspaceProps = {
   setGuideOpacity: (n: number) => void;
   outline: boolean;
   setOutline: (b: boolean) => void;
+  canvasZoom: number;
+  onCanvasZoomChange: (zoom: number) => void;
+  squareGrid: boolean;
+  onSquareGridChange: (on: boolean) => void;
   onPrev: () => void;
   onNext: () => void;
   onNextEmpty: () => void;
@@ -589,6 +603,10 @@ function CharacterWorkspace({
   setGuideOpacity,
   outline,
   setOutline,
+  canvasZoom,
+  onCanvasZoomChange,
+  squareGrid,
+  onSquareGridChange,
   onPrev,
   onNext,
   onNextEmpty,
@@ -1170,15 +1188,67 @@ function CharacterWorkspace({
           </div>
         </nav>
 
-        {/* Maximized Center Drawing Stage with Small Angle Corner Prev/Next Arrows */}
-        <section className="flex flex-1 min-h-0 min-w-0 items-center justify-center bg-sheet/40 p-2 sm:p-4">
-          <div className="flex h-full w-full items-center justify-center [container-type:size]">
+        {/* Drawing-area controls stay outside the canvas; zoom scales the whole drawing surface. */}
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-sheet/40">
+          <div role="group" aria-label="Drawing area controls" className={cn("flex shrink-0 flex-wrap items-center justify-center gap-1.5 border-b bg-card/70 p-2", sheetOpen && "max-lg:pr-80")}>
+            <Button
+              type="button"
+              size="icon"
+              variant="outline"
+              className="size-11 touch-manipulation"
+              onClick={() => onCanvasZoomChange(Math.max(MIN_DRAW_ZOOM, canvasZoom / 1.25))}
+              disabled={canvasZoom <= MIN_DRAW_ZOOM}
+              aria-label="Zoom out"
+              title="Zoom out the whole drawing area"
+            >
+              <ZoomOut />
+            </Button>
+            <span data-testid="draw-zoom-level" className="w-12 text-center font-mono text-xs tabular-nums text-muted-foreground">{Math.round(canvasZoom * 100)}%</span>
+            <Button
+              type="button"
+              size="icon"
+              variant="outline"
+              className="size-11 touch-manipulation"
+              onClick={() => onCanvasZoomChange(Math.min(MAX_DRAW_ZOOM, canvasZoom * 1.25))}
+              disabled={canvasZoom >= MAX_DRAW_ZOOM}
+              aria-label="Zoom in"
+              title="Zoom in the whole drawing area"
+            >
+              <ZoomIn />
+            </Button>
+            <Button
+              type="button"
+              variant={squareGrid ? "secondary" : "outline"}
+              className="h-11 gap-2 px-3 touch-manipulation"
+              onClick={() => onSquareGridChange(!squareGrid)}
+              aria-label="Square grid"
+              aria-pressed={squareGrid}
+              title={squareGrid ? "Square grid on — tap to hide" : "Square grid off — tap to show"}
+            >
+              <Grid3X3 />
+              <span className="hidden text-xs lg:inline">Square grid</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-11 gap-2 px-3 touch-manipulation"
+              onClick={() => onCanvasZoomChange(MIN_DRAW_ZOOM)}
+              disabled={canvasZoom === MIN_DRAW_ZOOM}
+              aria-label="Reset drawing area zoom"
+              title="Fit the whole drawing area"
+            >
+              <Maximize2 />
+              <span className="hidden text-xs sm:inline">Fit</span>
+            </Button>
+          </div>
+
+          <div className="scrollbar-thin flex min-h-0 flex-1 items-center justify-center overflow-auto overscroll-contain p-2 [container-type:size] sm:p-4">
             <div className="inline-flex items-center gap-1.5 sm:gap-2">
               <Button
                 type="button"
                 size="icon"
                 variant="outline"
-                className="size-9 sm:size-10 flex-none rounded-lg bg-card/90 shadow-sm hover:bg-accent active:scale-95 touch-manipulation"
+                className="relative z-20 size-9 flex-none rounded-lg bg-card/90 shadow-sm hover:bg-accent active:scale-95 touch-manipulation sm:size-10"
                 onClick={() => saveAndNavigate("prev")}
                 aria-label={`Previous character (${prevLabel ?? "previous"})`}
                 title={`Previous character (${prevLabel ?? ""}) [Shortcut: []`}
@@ -1186,52 +1256,57 @@ function CharacterWorkspace({
                 <ChevronLeft className="size-5" />
               </Button>
               <div className="aspect-square size-[min(calc(100cqw-6.25rem),100cqh)]">
-                <DrawPad
-                  className="h-full w-full"
-                  strokes={strokes}
-                  onStroke={(s) => update([...strokesRef.current, s], true)}
-                  onReplaceStrokes={(next) => update(next, true)}
-                  onReplaceGeometry={(nextStrokes, nextScanOutline) => updateGeometry(nextStrokes, nextScanOutline, true)}
-                  tool={tool}
-                  brush={brush}
-                  smooth={smooth}
-                  stabilization={stabilization}
-                  penStyle={penStyle}
-                  nibAngle={nibAngle}
-                  lassoCloseMode={lassoCloseMode}
-                  lassoThreshold={lassoThreshold}
-                  lassoErase={lassoErase}
-                  lazyEnabled={lazyEnabled}
-                  lazyRadius={lazyRadius}
-                  quickShapeEnabled={quickShapeEnabled}
-                  quickShapeHoldMs={quickShapeHoldMs}
-                  caliperMode="off"
-                  capStyle={capStyle}
-                  cornerStyle={cornerStyle}
-                  onCornerStyleChange={setCornerStyle}
-                  serifBracket={serifBracket}
-                  pencilOnly={pencilOnly}
-                  onPencil={() => !pencilOnly && setPencilOnly(true)}
-                  metrics={metrics}
-                  ghost={ghost ? charText(slot.cp) : null}
-                  ghostTamil={tamil}
-                  ghostOpacity={guideOpacity}
-                  scanOutline={activeScanOutline}
-                  outline={outline ? laid : null}
-                  bearings={outline && bb && !slot.isMark && glyph ? { left: bb.xMin - glyph.params.lsb, right: bb.xMax + glyph.params.rsb } : null}
-                  onUndo={undo}
-                  onRedo={redoOne}
-                  onToggleTool={() => setTool(tool === "pen" ? "eraser" : "pen")}
-                  onSwipePrev={() => saveAndNavigate("prev")}
-                  onSwipeNext={() => saveAndNavigate("next")}
-                  onNodeInspectorChange={setNodeInspector}
-                />
+                <div className="size-full origin-top-left" style={{ transform: `scale(${canvasZoom})` }}>
+                  <DrawPad
+                    className="h-full w-full"
+                    strokes={strokes}
+                    onStroke={(s) => update([...strokesRef.current, s], true)}
+                    onReplaceStrokes={(next) => update(next, true)}
+                    onReplaceGeometry={(nextStrokes, nextScanOutline) => updateGeometry(nextStrokes, nextScanOutline, true)}
+                    tool={tool}
+                    brush={brush}
+                    smooth={smooth}
+                    stabilization={stabilization}
+                    penStyle={penStyle}
+                    nibAngle={nibAngle}
+                    lassoCloseMode={lassoCloseMode}
+                    lassoThreshold={lassoThreshold}
+                    lassoErase={lassoErase}
+                    lazyEnabled={lazyEnabled}
+                    lazyRadius={lazyRadius}
+                    quickShapeEnabled={quickShapeEnabled}
+                    quickShapeHoldMs={quickShapeHoldMs}
+                    caliperMode="off"
+                    capStyle={capStyle}
+                    cornerStyle={cornerStyle}
+                    onCornerStyleChange={setCornerStyle}
+                    serifBracket={serifBracket}
+                    pencilOnly={pencilOnly}
+                    onPencil={() => !pencilOnly && setPencilOnly(true)}
+                    metrics={metrics}
+                    ghost={ghost ? charText(slot.cp) : null}
+                    ghostTamil={tamil}
+                    ghostOpacity={guideOpacity}
+                    scanOutline={activeScanOutline}
+                    outline={outline ? laid : null}
+                    bearings={outline && bb && !slot.isMark && glyph ? { left: bb.xMin - glyph.params.lsb, right: bb.xMax + glyph.params.rsb } : null}
+                    onUndo={undo}
+                    onRedo={redoOne}
+                    onToggleTool={() => setTool(tool === "pen" ? "eraser" : "pen")}
+                    onSwipePrev={() => saveAndNavigate("prev")}
+                    onSwipeNext={() => saveAndNavigate("next")}
+                    onNodeInspectorChange={setNodeInspector}
+                    squareGrid={squareGrid}
+                    zoom={canvasZoom}
+                    onZoomChange={onCanvasZoomChange}
+                  />
+                </div>
               </div>
               <Button
                 type="button"
                 size="icon"
                 variant="outline"
-                className="size-9 sm:size-10 flex-none rounded-lg bg-card/90 shadow-sm hover:bg-accent active:scale-95 touch-manipulation"
+                className="relative z-20 size-9 flex-none rounded-lg bg-card/90 shadow-sm hover:bg-accent active:scale-95 touch-manipulation sm:size-10"
                 onClick={() => saveAndNavigate("next")}
                 aria-label={`Next character (${nextLabel ?? "next"})`}
                 title={`Next character (${nextLabel ?? ""}) [Shortcut: ]]`}
