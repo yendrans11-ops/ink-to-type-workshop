@@ -100,14 +100,14 @@ const PAD_Y0 = -CANVAS_HEADROOM;
 const PAD_SPAN = U + CANVAS_HEADROOM; // 1120 × 1120 square viewport giving +120u ascender headroom (>200u above capHeight)
 
 type DrawView = { scale: number; tx: number; ty: number };
-export const MIN_DRAW_ZOOM = 1;
-export const MAX_DRAW_ZOOM = 2;
+export const MIN_DRAW_ZOOM = 0.25;
+export const MAX_DRAW_ZOOM = 1;
 
 function clampDrawView(scale: number, tx: number, ty: number, width: number, height: number): DrawView {
   const w = Math.max(1, width);
   const h = Math.max(1, height);
   const s = Math.max(MIN_DRAW_ZOOM, Math.min(MAX_DRAW_ZOOM, scale));
-  if (s <= 1.01) return { scale: 1, tx: 0, ty: 0 };
+  if (s <= 1) return { scale: s, tx: (w * (1 - s)) / 2, ty: (h * (1 - s)) / 2 };
   return {
     scale: s,
     tx: Math.max(w * (1 - s), Math.min(0, tx)),

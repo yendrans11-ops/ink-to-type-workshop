@@ -170,7 +170,7 @@ function DrawPage() {
     }
   });
   const [outline, setOutline] = useState(true);
-  const [canvasZoom, setCanvasZoom] = useState(MIN_DRAW_ZOOM);
+  const [canvasZoom, setCanvasZoom] = useState(MAX_DRAW_ZOOM);
   const [squareGrid, setSquareGrid] = useState(true);
 
   const updateGuideOpacity = useCallback((val: number) => {
@@ -1232,8 +1232,8 @@ function CharacterWorkspace({
               type="button"
               variant="outline"
               className="h-11 gap-2 px-3 touch-manipulation"
-              onClick={() => onCanvasZoomChange(MIN_DRAW_ZOOM)}
-              disabled={canvasZoom === MIN_DRAW_ZOOM}
+              onClick={() => onCanvasZoomChange(MAX_DRAW_ZOOM)}
+              disabled={canvasZoom === MAX_DRAW_ZOOM}
               aria-label="Reset drawing area zoom"
               title="Fit the whole drawing area"
             >
@@ -1255,8 +1255,8 @@ function CharacterWorkspace({
               >
                 <ChevronLeft className="size-5" />
               </Button>
-              <div className="aspect-square size-[min(calc(100cqw-6.25rem),100cqh)]">
-                <div className="size-full origin-top-left" style={{ transform: `scale(${canvasZoom})` }}>
+              <div className="aspect-square shrink-0" style={{ width: `min(calc((100cqw - 6.25rem) * ${canvasZoom}), calc(100cqh * ${canvasZoom}))` }}>
+                <div className="size-full">
                   <DrawPad
                     className="h-full w-full"
                     strokes={strokes}
